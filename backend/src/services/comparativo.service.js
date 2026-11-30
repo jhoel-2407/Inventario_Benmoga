@@ -4,8 +4,10 @@ import { prisma } from "../lib/prisma.js";
 // Evita los dos problemas que hacían lento el reporte con Prisma:
 //   1) cargar todos los escaneos con un IN (…miles de ids…)
 //   2) ordenar por una columna de una tabla relacionada (JOIN + filesort)
+// Incluye también los códigos desconocidos (#N/A): escaneos de códigos que
+// no existen en la maestra del inventario (almacenados en EscaneoNovedad).
 export async function comparativoDeInventario(inventarioId) {
-  return prisma.$queryRaw`
+  const conocidos = await prisma.$queryRaw`
     SELECT p.codigoBarras AS codigoBarras,
            CASE WHEN ip.descriptoresCargados THEN ip.item
                 ELSE p.item END AS item,
@@ -26,12 +28,39 @@ export async function comparativoDeInventario(inventarioId) {
            ip.existenciaInicial AS existenciaInicial,
            CAST((SELECT COALESCE(SUM(e.cantidad), 0)
                  FROM Escaneo e
-                 WHERE e.inventarioProductoId = ip.id) AS SIGNED) AS contado
+                 WHERE e.inventarioProductoId = ip.id) AS SIGNED) AS contado,
+           0 AS esDesconocido
     FROM InventarioProducto ip
     JOIN Producto p ON p.id = ip.productoId
     WHERE ip.inventarioId = ${inventarioId}
     ORDER BY p.codigoBarras ASC
   `;
+  // Códigos desconocidos: distintos codigoLeido en EscaneoNovedad que NO están
+  // en la maestra de este inventario. Se enriquecen con el catálogo global si
+  // el código existe allí (solo para mostrar descripción, sin inventar atributos).
+  const desconocidos = await prisma.$queryRaw`
+    SELECT n.codigoLeido AS codigoBarras,
+           COALESCE(p.item, '') AS item,
+           COALESCE(p.descripcion, '') AS descripcion,
+           COALESCE(p.genero, '') AS genero,
+           COALESCE(p.estilo, '') AS estilo,
+           '' AS referencia,
+           COALESCE(p.detalle1, '') AS detalle1,
+           COALESCE(p.detalle2, '') AS detalle2,
+           0 AS existenciaInicial,
+           CAST(COUNT(*) AS SIGNED) AS contado,
+           1 AS esDesconocido
+    FROM EscaneoNovedad n
+    LEFT JOIN Producto p ON p.codigoBarras = n.codigoLeido
+    WHERE n.inventarioId = ${inventarioId}
+      AND n.codigoLeido NOT IN (SELECT p2.codigoBarras
+                                FROM InventarioProducto ip2
+                                JOIN Producto p2 ON p2.id = ip2.productoId
+                                WHERE ip2.inventarioId = ${inventarioId})
+    GROUP BY n.codigoLeido, p.item, p.descripcion, p.genero, p.estilo, p.detalle1, p.detalle2
+    ORDER BY n.codigoLeido ASC
+  `;
+  return [...conocidos, ...desconocidos];
 }
 
 // Clasifica el resultado de un producto frente al maestro.
@@ -58,15 +87,18 @@ export function resumirComparativo(filas) {
   let sinConteo = 0;
   let ok = 0;
   let conConteo = 0;
+  let sinIdentificar = 0;
   const productos = filas.map((f) => {
     const existencia = Number(f.existenciaInicial) || 0;
     const contado = Number(f.contado) || 0;
     const diferencia = contado - existencia;
-    const estado = estadoDeProducto(contado, existencia);
+    const esDesconocido = Number(f.esDesconocido) === 1;
+    const estado = esDesconocido ? 'SIN IDENTIFICAR' : estadoDeProducto(contado, existencia);
     if (contado > 0) conConteo++;
-    if (estado === "FALTANTE") faltantes++;
-    else if (estado === "SOBRANTE") sobrantes++;
-    else if (estado === "SIN CONTEO") sinConteo++;
+    if (estado === 'FALTANTE') faltantes++;
+    else if (estado === 'SOBRANTE') sobrantes++;
+    else if (estado === 'SIN CONTEO') sinConteo++;
+    else if (estado === 'SIN IDENTIFICAR') sinIdentificar++;
     else ok++;
     unidadesMaestro += existencia;
     unidadesContadas += contado;
@@ -83,6 +115,7 @@ export function resumirComparativo(filas) {
       contado,
       diferencia,
       estado,
+      esDesconocido,
     };
   });
   return {
@@ -96,6 +129,7 @@ export function resumirComparativo(filas) {
       sobrantes,
       sinConteo,
       ok,
+      sinIdentificar,
     },
   };
 }
@@ -105,8 +139,10 @@ export function resumirComparativo(filas) {
 // multiplicar la existencia del maestro por cada lectura. Antes se usaba un
 // LEFT JOIN Escaneo y SUM(ip.existenciaInicial), que inflaba la existencia
 // (un producto con 4 lecturas contaba su existencia 4 veces).
+// Incluye los códigos desconocidos (#N/A) como filas individuales, usando el
+// código de barras como clave estable (no se agrupan bajo una referencia ficticia).
 export async function comparativoPorReferencia(inventarioId) {
-  return prisma.$queryRaw`
+  const conocidos = await prisma.$queryRaw`
     SELECT ref                            AS referencia,
            MAX(descripcion)               AS descripcion,
            MAX(estilo)                    AS estilo,
@@ -133,6 +169,25 @@ export async function comparativoPorReferencia(inventarioId) {
     GROUP BY ref
     ORDER BY ref ASC
   `;
+  // Códigos desconocidos: cada uno es su propia "referencia" (clave = código).
+  const desconocidos = await prisma.$queryRaw`
+    SELECT n.codigoLeido AS referencia,
+           COALESCE(MAX(p.descripcion), '') AS descripcion,
+           COALESCE(MAX(p.estilo), '') AS estilo,
+           1 AS productos,
+           0 AS existenciaInicial,
+           CAST(COUNT(*) AS SIGNED) AS contado
+    FROM EscaneoNovedad n
+    LEFT JOIN Producto p ON p.codigoBarras = n.codigoLeido
+    WHERE n.inventarioId = ${inventarioId}
+      AND n.codigoLeido NOT IN (SELECT p2.codigoBarras
+                                FROM InventarioProducto ip2
+                                JOIN Producto p2 ON p2.id = ip2.productoId
+                                WHERE ip2.inventarioId = ${inventarioId})
+    GROUP BY n.codigoLeido, p.descripcion, p.estilo
+    ORDER BY n.codigoLeido ASC
+  `;
+  return [...conocidos, ...desconocidos];
 }
 
 // Resumir filas agrupadas por referencia
@@ -141,8 +196,10 @@ export function resumirComparativoPorReferencia(filasRef, productosPorCodigo = [
   // individuales. Así un sobrante en un código no oculta un faltante en otro.
   const porRef = new Map();
   for (const p of productosPorCodigo || []) {
-    const ref = (p.referencia || p.item || p.estilo || 'SIN REFERENCIA').trim() || 'SIN REFERENCIA';
-    const cur = porRef.get(ref) || { faltantes: 0, sobrantes: 0, codigosConDiferencia: 0, codigosFaltantes: 0, codigosSobrantes: 0, codigosOk: 0, totalCodigos: 0 };
+    const ref = p.esDesconocido
+      ? (p.codigoBarras || 'SIN REFERENCIA')
+      : ((p.referencia || p.item || p.estilo || 'SIN REFERENCIA').trim() || 'SIN REFERENCIA');
+    const cur = porRef.get(ref) || { faltantes: 0, sobrantes: 0, codigosConDiferencia: 0, codigosFaltantes: 0, codigosSobrantes: 0, codigosOk: 0, totalCodigos: 0, esDesconocido: !!p.esDesconocido };
     const falt = Math.max((Number(p.existencia) || 0) - (Number(p.contado) || 0), 0);
     const sobr = Math.max((Number(p.contado) || 0) - (Number(p.existencia) || 0), 0);
     cur.faltantes += falt;
@@ -155,7 +212,7 @@ export function resumirComparativoPorReferencia(filasRef, productosPorCodigo = [
     porRef.set(ref, cur);
   }
 
-  let unidadesMaestro = 0, unidadesContadas = 0, faltantes = 0, sobrantes = 0, sinConteo = 0, ok = 0, conConteo = 0, mixtas = 0;
+  let unidadesMaestro = 0, unidadesContadas = 0, faltantes = 0, sobrantes = 0, sinConteo = 0, ok = 0, conConteo = 0, mixtas = 0, sinIdentificar = 0;
 
   const productosPorReferencia = filasRef.map((f) => {
     const existencia = Number(f.existenciaInicial) || 0;
@@ -167,7 +224,9 @@ export function resumirComparativoPorReferencia(filasRef, productosPorCodigo = [
     const sobr = info.totalCodigos > 0 ? info.sobrantes : Math.max(contado - existencia, 0);
     const stockMaestro = existencia;
     let estado;
-    if (stockMaestro === 0) {
+    if (info.esDesconocido) {
+      estado = 'SIN IDENTIFICAR';
+    } else if (stockMaestro === 0) {
       estado = contado > 0 ? 'SOBRANTE' : 'OK';
     } else if (contado === 0) {
       estado = 'SIN CONTEO';
@@ -185,6 +244,7 @@ export function resumirComparativoPorReferencia(filasRef, productosPorCodigo = [
     else if (estado === 'SOBRANTE') sobrantes++;
     else if (estado === 'SIN CONTEO') sinConteo++;
     else if (estado === 'DIFERENCIAS MIXTAS') mixtas++;
+    else if (estado === 'SIN IDENTIFICAR') sinIdentificar++;
     else ok++;
     unidadesMaestro += existencia;
     unidadesContadas += contado;
@@ -203,6 +263,7 @@ export function resumirComparativoPorReferencia(filasRef, productosPorCodigo = [
       codigosFaltantes: info.codigosFaltantes,
       codigosSobrantes: info.codigosSobrantes,
       codigosOk: info.codigosOk,
+      esDesconocido: !!info.esDesconocido,
     };
   });
 
@@ -218,6 +279,7 @@ export function resumirComparativoPorReferencia(filasRef, productosPorCodigo = [
       sinConteo,
       ok,
       mixtas,
+      sinIdentificar,
     },
   };
 }
@@ -225,7 +287,7 @@ export function resumirComparativoPorReferencia(filasRef, productosPorCodigo = [
 // Cruce referencia x zona: en qué zonas se contó cada referencia y cuántas
 // unidades en cada una. Usa la misma clave de referencia que el comparativo.
 export async function conteoReferenciaPorZona(inventarioId) {
-  return prisma.$queryRaw`
+  const conocidos = await prisma.$queryRaw`
     SELECT
       CASE WHEN ip.descriptoresCargados
            THEN TRIM(COALESCE(NULLIF(ip.referencia,''), NULLIF(ip.item,''), NULLIF(ip.estilo,''), 'SIN REFERENCIA'))
@@ -242,12 +304,28 @@ export async function conteoReferenciaPorZona(inventarioId) {
     GROUP BY ref, z.id, z.numero
     ORDER BY z.numero ASC
   `;
+  const desconocidos = await prisma.$queryRaw`
+    SELECT n.codigoLeido AS ref,
+           z.id     AS zonaId,
+           z.numero AS zonaNumero,
+           CAST(COUNT(*) AS SIGNED) AS contado
+    FROM EscaneoNovedad n
+    JOIN Zona z ON z.id = n.zonaId
+    WHERE n.inventarioId = ${inventarioId}
+      AND n.codigoLeido NOT IN (SELECT p2.codigoBarras
+                                FROM InventarioProducto ip2
+                                JOIN Producto p2 ON p2.id = ip2.productoId
+                                WHERE ip2.inventarioId = ${inventarioId})
+    GROUP BY n.codigoLeido, z.id, z.numero
+    ORDER BY z.numero ASC
+  `;
+  return [...conocidos, ...desconocidos];
 }
 
 // Versión ampliada para el Excel: incluye nombre de zona y descripción/estilo
 // de la referencia.
 export async function detalleReferenciaPorZona(inventarioId) {
-  return prisma.$queryRaw`
+  const conocidos = await prisma.$queryRaw`
     SELECT
       CASE WHEN ip.descriptoresCargados
            THEN TRIM(COALESCE(NULLIF(ip.referencia,''), NULLIF(ip.item,''), NULLIF(ip.estilo,''), 'SIN REFERENCIA'))
@@ -269,4 +347,24 @@ export async function detalleReferenciaPorZona(inventarioId) {
     GROUP BY ref, z.id, z.numero, z.nombre
     ORDER BY ref ASC, z.numero ASC
   `;
+  const desconocidos = await prisma.$queryRaw`
+    SELECT n.codigoLeido AS ref,
+           COALESCE(MAX(p.descripcion), '') AS descripcion,
+           COALESCE(MAX(p.estilo), '') AS estilo,
+           z.id AS zonaId,
+           z.numero AS zonaNumero,
+           z.nombre AS zonaNombre,
+           CAST(COUNT(*) AS SIGNED) AS contado
+    FROM EscaneoNovedad n
+    JOIN Zona z ON z.id = n.zonaId
+    LEFT JOIN Producto p ON p.codigoBarras = n.codigoLeido
+    WHERE n.inventarioId = ${inventarioId}
+      AND n.codigoLeido NOT IN (SELECT p2.codigoBarras
+                                FROM InventarioProducto ip2
+                                JOIN Producto p2 ON p2.id = ip2.productoId
+                                WHERE ip2.inventarioId = ${inventarioId})
+    GROUP BY n.codigoLeido, z.id, z.numero, z.nombre, p.descripcion, p.estilo
+    ORDER BY n.codigoLeido ASC, z.numero ASC
+  `;
+  return [...conocidos, ...desconocidos];
 }

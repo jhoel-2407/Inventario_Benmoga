@@ -99,6 +99,7 @@ function Comparativo({ local }) {
     else if (filtro === 'FALTANTE') arr = arr.filter((p) => p.estado === 'FALTANTE' || p.estado === 'DIFERENCIAS MIXTAS');
   else if (filtro === 'SOBRANTE') arr = arr.filter((p) => p.estado === 'SOBRANTE' || p.estado === 'DIFERENCIAS MIXTAS');
   else if (filtro === 'DIFERENCIAS MIXTAS') arr = arr.filter((p) => p.estado === 'DIFERENCIAS MIXTAS');
+  else if (filtro === 'SIN IDENTIFICAR') arr = arr.filter((p) => p.estado === 'SIN IDENTIFICAR');
   else arr = arr.filter((p) => p.estado === filtro);
     if (texto) {
       arr = arr.filter((p) => {
@@ -135,6 +136,7 @@ function Comparativo({ local }) {
     { k: 'FALTANTE', label: 'Con faltantes', n: (resVista?.faltantes || 0) + (resVista?.mixtas || 0), cls: 'red' },
     { k: 'SOBRANTE', label: 'Con sobrantes', n: (resVista?.sobrantes || 0) + (resVista?.mixtas || 0), cls: 'amber' },
     { k: 'DIFERENCIAS MIXTAS', label: 'Mixtas', n: resVista?.mixtas || 0, cls: 'amber' },
+    { k: 'SIN IDENTIFICAR', label: 'Sin identificar', n: resVista?.sinIdentificar || 0, cls: 'gray' },
     { k: 'OK', label: 'Exactos', n: exactosEscaneados, cls: 'green' },
     { k: 'SIN CONTEO', label: 'Sin conteo', n: resVista?.sinConteo || 0, cls: 'gray' },
     { k: 'SIN STOCK', label: 'Sin stock (0 en maestra)', n: sinStockCount, cls: 'gray' },
