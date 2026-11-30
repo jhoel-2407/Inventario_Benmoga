@@ -244,7 +244,7 @@ function Comparativo({ local }) {
         </div>
         {filas.length ? <>
           <div className="table-wrap"><table><thead>
-            {vista==='BARRAS' ? <tr><th>Código</th><th>Producto</th><th className="num">Maestra</th><th className="num">Contado</th><th className="num">Diferencia</th><th>Estado</th><th>Identificar</th></tr> : <tr><th>Referencia</th><th>Descripción</th><th className="num">Maestra</th><th className="num">Contado</th><th className="num">Diferencia</th><th className="num">Faltantes</th><th className="num">Sobrantes</th><th>Estado</th><th>Identificar</th></tr>}
+            {vista==='BARRAS' ? <tr><th>Código</th><th>Producto</th><th className="num">Maestra</th><th className="num">Contado</th><th className="num">Diferencia</th><th>Estado</th><th>Acciones</th></tr> : <tr><th>Referencia</th><th>Descripción</th><th className="num">Maestra</th><th className="num">Contado</th><th className="num">Diferencia</th><th className="num">Faltantes</th><th className="num">Sobrantes</th><th>Estado</th><th>Acciones</th></tr>}
           </thead><tbody>
             {vista==='BARRAS' ? filas.map((p) => <tr key={p.codigoBarras} data-testid="fila-producto">
               <td className="mono">{p.codigoBarras}</td>
@@ -253,7 +253,7 @@ function Comparativo({ local }) {
               <td className="num">{p.contado.toLocaleString('es-CO')}</td>
               <td className={`num ${p.diferencia < 0 ? 'dif-neg' : p.diferencia > 0 ? 'dif-pos' : ''}`}>{p.diferencia > 0 ? `+${p.diferencia.toLocaleString('es-CO')}` : p.diferencia.toLocaleString('es-CO')}</td>
               <td><span className={`estado-badge ${(p.estado || '').toLowerCase().replace(' ', '-')}`}>{p.estado}</span></td>
-              <td>{p.esDesconocido || p.identificado ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras)}>{p.identificado ? 'Editar' : 'Identificar'}</button> : '—'}</td>
+              <td>{p.esDesconocido || p.identificado ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras)}>{p.identificado ? 'Editar' : 'Identificar'}</button> : null} <button type="button" className="btn ghost small-btn" onClick={() => verLecturas(p.codigoBarras)}>Ver lecturas</button></td>
             </tr>) : filas.map((p) => <Fragment key={p.referencia}>
               <tr data-testid="fila-referencia" style={{ cursor: 'pointer' }} onClick={() => setRefAbierta(refAbierta === p.referencia ? null : p.referencia)}>
               <td><b>{p.referencia || 'SIN REFERENCIA'}</b><span className="table-sub">{p.estilo ? `${p.estilo} · ` : ''}{p.productos} código(s) · {refAbierta === p.referencia ? 'Ocultar detalle' : 'Ver tallas y códigos'}</span></td>
@@ -264,9 +264,9 @@ function Comparativo({ local }) {
               <td className="num">{(p.faltantes || 0).toLocaleString('es-CO')}</td>
               <td className="num">{(p.sobrantes || 0).toLocaleString('es-CO')}</td>
               <td><span className={`estado-badge ${(p.estado || '').toLowerCase().replace(' ', '-')}`}>{p.estado}</span></td>
-              <td>{p.esDesconocido ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras || p.referencia)}>{p.identificado ? 'Editar' : 'Identificar'}</button> : (p.identificado ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras || p.referencia)}>Editar</button> : '—')}</td>
+              <td>{p.esDesconocido ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras || p.referencia)}>{p.identificado ? 'Editar' : 'Identificar'}</button> : (p.identificado ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras || p.referencia)}>Editar</button> : null)} <button type="button" className="btn ghost small-btn" onClick={() => verLecturas(p.codigoBarras || p.referencia)}>Ver lecturas</button></td>
               </tr>
-              {refAbierta === p.referencia && <tr><td colSpan={8} style={{ background: '#fafbfc', padding: '12px 14px' }}>
+              {refAbierta === p.referencia && <tr><td colSpan={9} style={{ background: '#fafbfc', padding: '12px 14px' }}>
                 <ReferenciaCodigos productos={productos} referencia={p.referencia} manejaTallas={manejaTallas} onVerLecturas={verLecturas} onIdentificar={p.esDesconocido ? abrirIdentificar : null} />
                 {(data?.zonasPorReferencia?.[p.referencia || 'SIN REFERENCIA'] || []).length > 0 && (
                   <div style={{ marginTop: 12 }}>
@@ -337,7 +337,6 @@ function Comparativo({ local }) {
         )}
       </Modal>
     )}
-  </div>;
   {identModal && (
     <Modal title={`Identificar código ${identModal}`} subtitle="Asigna atributos al código desconocido. Puedes copiarlos de un producto existente o ingresarlos manualmente." onClose={cerrarIdentificar}>
       {errorIdent && <Notice type="error" message={errorIdent} onClose={() => setErrorIdent('')} />}
@@ -390,6 +389,6 @@ function Comparativo({ local }) {
     </Modal>
   )}
 
-}
+  </div>;}
 
 export default Comparativo;
