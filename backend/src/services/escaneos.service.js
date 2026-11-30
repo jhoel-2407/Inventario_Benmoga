@@ -601,6 +601,89 @@ export async function resumenZona(inventarioId, zonaId) {
   const empleados = Array.from(map.values()).sort((a, b) => b.unidades - a.unidades);
   return { totalUnidades, totalLecturas, empleados };
 }
+export async function detalleCodigo(inventarioId, codigoBarras, { page = 1, pageSize = 50 } = {}) {
+  const invId = Number(inventarioId);
+  const code = String(codigoBarras || "").trim();
+
+  const [escaneos, novedades] = await Promise.all([
+    prisma.escaneo.findMany({
+      where: { inventarioId: invId, inventarioProducto: { producto: { codigoBarras: code } } },
+      orderBy: { leidoEn: "asc" },
+      include: {
+        inventarioProducto: { include: { producto: { select: { codigoBarras: true, descripcion: true, item: true, detalle1: true, detalle2: true, referencia: true, estilo: true, genero: true, subGrupo: true } } } },
+        zona: { select: { id: true, numero: true, nombre: true, tipo: true } },
+        usuario: { select: { id: true, nombre: true, color: true } },
+      },
+    }),
+    prisma.escaneoNovedad.findMany({
+      where: { inventarioId: invId, codigoLeido: code },
+      orderBy: { leidoEn: "asc" },
+      include: { zona: { select: { id: true, numero: true, nombre: true, tipo: true } }, usuario: { select: { id: true, nombre: true, color: true } } },
+    }),
+  ]);
+
+  const items = [
+    ...escaneos.map((e) => {
+      const info = descriptoresDeInventarioProducto(e.inventarioProducto);
+      return {
+        id: String(e.id),
+        tipo: "escaneo",
+        inventarioId: invId,
+        usuarioId: e.usuarioId,
+        zonaId: e.zonaId,
+        zonaNumero: e.zona?.numero,
+        zonaNombre: e.zona?.nombre || `Zona ${e.zona?.numero}`,
+        zonaTipo: e.zona?.tipo || "PDV",
+        leidoEn: e.leidoEn,
+        codigoBarras: info.codigoBarras || e.codigoLeido,
+        descripcion: info.descripcion || "",
+        item: info.item || "",
+        cantidad: e.cantidad,
+        esNovedad: false,
+        referencia: info.referencia || info.item || info.estilo || "",
+        estilo: info.estilo || "",
+        talla: info.detalle1 || "",
+        color: info.detalle2 || "",
+        genero: info.genero || "",
+        subGrupo: info.subGrupo || "",
+        usuarioNombre: e.usuario?.nombre || "",
+        usuarioColor: e.usuario?.color || null,
+      };
+    }),
+    ...novedades.map((n) => ({
+      id: String(n.id),
+      tipo: "novedad",
+      inventarioId: invId,
+      usuarioId: n.usuarioId,
+      zonaId: n.zonaId,
+      zonaNumero: n.zona?.numero,
+      zonaNombre: n.zona?.nombre || `Zona ${n.zona?.numero}`,
+      zonaTipo: n.zona?.tipo || "PDV",
+      leidoEn: n.leidoEn,
+      codigoBarras: n.codigoLeido,
+      descripcion: n.descripcion || "N/A (no pertenece al inventario)",
+      item: "",
+      cantidad: 1,
+      esNovedad: true,
+      referencia: "",
+      estilo: "",
+      talla: "",
+      color: "",
+      genero: "",
+      subGrupo: "",
+      usuarioNombre: n.usuario?.nombre || "",
+      usuarioColor: n.usuario?.color || null,
+    })),
+  ].sort((a, b) => new Date(a.leidoEn) - new Date(b.leidoEn));
+
+  const total = items.length;
+  const ps = Math.max(1, Number(pageSize) || 50);
+  const pg = Math.max(1, Number(page) || 1);
+  const inicio = (pg - 1) * ps;
+  const pagina = items.slice(inicio, inicio + ps).map((it, idx) => ({ posicion: inicio + idx + 1, ...it }));
+
+  return { total, page: pg, pageSize: ps, items: pagina };
+}
 export async function listarNovedades(inventarioId, zonaId = null, usuarioId = null) {
   const where = { inventarioId };
   if (zonaId) where.zonaId = zonaId;
@@ -690,7 +773,8 @@ export async function eliminarEscaneo(usuario, id) {
   });
   const target = esc || novedad;
   if (!target) throw errorConEstado("Lectura no encontrada.", 404);
-  if (Number(target.usuarioId) !== Number(usuario.id)) {
+  const esAdmin = usuario?.rol === "ADMINISTRADORA";
+  if (!esAdmin && Number(target.usuarioId) !== Number(usuario.id)) {
     throw errorConEstado("No puedes eliminar una lectura de otro empleado.", 403);
   }
   const inventarioActivo = await prisma.inventario.findFirst({
@@ -718,7 +802,7 @@ export async function eliminarEscaneo(usuario, id) {
     zonaId: target.zonaId,
     zona: target.zona.nombre || `Zona ${target.zona.numero}`,
     zonaNumero: target.zona.numero,
-    usuarioId: usuario.id,
+    usuarioId: target.usuarioId,
     usuario: usuario.nombre || "",
     codigoBarras: target.codigoLeido,
     leidoEn: target.leidoEn,

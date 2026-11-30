@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { detalleUsuarioInventario, detalleUsuarioZona, detalleZona, eliminarEscaneo, listarNovedades, registrarEscaneo, resumenMio, resumenZona, escaneosRecientes } from "../services/escaneos.service.js";
+import { detalleCodigo, detalleUsuarioInventario, detalleUsuarioZona, detalleZona, eliminarEscaneo, listarNovedades, registrarEscaneo, resumenMio, resumenZona, escaneosRecientes } from "../services/escaneos.service.js";
 
 export async function crear(req, res, next) {
   try {
@@ -98,6 +98,20 @@ export async function detalleZonaCtrl(req, res, next) {
     res.json(data);
   } catch (error) { next(error); }
 }
+export async function detalleCodigoCtrl(req, res, next) {
+  try {
+    const inventarioId = Number(req.query.inventarioId);
+    const codigoBarras = String(req.query.codigoBarras || "").trim();
+    if (!Number.isInteger(inventarioId) || inventarioId <= 0)
+      return res.status(400).json({ error: "inventarioId es obligatorio." });
+    if (!codigoBarras) return res.status(400).json({ error: "codigoBarras es obligatorio." });
+    const page = req.query.page ? Number(req.query.page) : 1;
+    const pageSize = req.query.pageSize ? Number(req.query.pageSize) : 50;
+    const data = await detalleCodigo(inventarioId, codigoBarras, { page, pageSize });
+    res.json(data);
+  } catch (error) { next(error); }
+}
+
 export async function eliminar(req, res, next) {
   try {
     const id = Number(req.params.id);

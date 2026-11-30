@@ -2,10 +2,12 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Activity, ArrowDownToLine, Barcode, Boxes, ChevronDown, ChevronRight, ClipboardList, FileSpreadsheet, PackageSearch, RefreshCw, Warehouse } from 'lucide-react';
 import { api } from '../lib/api.js';
+import { colorForUser } from '../lib/avatar.js';
 import Notice from '../components/Notice.jsx';
 import Card from '../components/Card.jsx';
 import Stat from '../components/Stat.jsx';
 import Empty from '../components/Empty.jsx';
+import Modal from '../components/Modal.jsx';
 import ReferenciaCodigos from '../components/ReferenciaCodigos.jsx';
 
 function Comparativo({ local }) {
@@ -26,6 +28,8 @@ function Comparativo({ local }) {
     catch (e) { setError(e.message); } finally { setLoading(false); }
   }, [local?.id]);
   useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
+
+
   useEffect(() => {
     let t = null;
     const handler = (e) => { const ev = e.detail; if (!ev || !['escaneo', 'sesion', 'zona_finalizada', 'escaneo_eliminado'].includes(ev.tipo)) return; if (t) clearTimeout(t); t = setTimeout(load, 500); };
@@ -38,6 +42,52 @@ function Comparativo({ local }) {
   const resumen = data?.resumen;
   const resumenPorRef = data?.resumenPorReferencia;
   const inventario = data?.inventario;
+  const [lecturasModal, setLecturasModal] = useState(null); // código seleccionado
+  const [lecturasDetalle, setLecturasDetalle] = useState([]);
+  const [totalLecturasCodigo, setTotalLecturasCodigo] = useState(0);
+  const [paginaLecturas, setPaginaLecturas] = useState(1);
+  const [cargandoLecturas, setCargandoLecturas] = useState(false);
+  const [errorLecturas, setErrorLecturas] = useState('');
+  const [eliminandoId, setEliminandoId] = useState(null);
+
+  const cargarLecturasCodigo = useCallback(async (codigo, pg = 1) => {
+    if (!inventario?.id || !codigo) return;
+    setCargandoLecturas(true);
+    setErrorLecturas('');
+    try {
+      const d = await api(`/api/escaneos/codigo?inventarioId=${inventario.id}&codigoBarras=${encodeURIComponent(codigo)}&page=${pg}&pageSize=50`);
+      setLecturasDetalle(d.items || []);
+      setTotalLecturasCodigo(d.total || 0);
+      setPaginaLecturas(d.page || pg);
+    } catch (e) { setErrorLecturas(e.message); }
+    finally { setCargandoLecturas(false); }
+  }, [inventario?.id]);
+
+  const verLecturas = useCallback((codigo) => {
+    setLecturasModal(codigo);
+    setPaginaLecturas(1);
+    cargarLecturasCodigo(codigo, 1);
+  }, [cargarLecturasCodigo]);
+
+  const cerrarLecturas = useCallback(() => {
+    setLecturasModal(null);
+    setLecturasDetalle([]);
+    setTotalLecturasCodigo(0);
+    setErrorLecturas('');
+  }, []);
+
+  const eliminarLecturaComparativo = useCallback(async (item) => {
+    if (eliminandoId) return;
+    if (!window.confirm(`¿Eliminar definitivamente esta lectura?\\n\\nCódigo: ${item.codigoBarras}\\nEmpleado: ${item.usuarioNombre || ''}\\nZona: ${item.zonaNombre || ''}\\nFecha: ${item.leidoEn ? new Date(item.leidoEn).toLocaleString('es-CO') : ''}`)) return;
+    setEliminandoId(item.id);
+    try {
+      await api(`/api/escaneos/${item.id}`, { method: 'DELETE' });
+      await cargarLecturasCodigo(lecturasModal, paginaLecturas);
+      await load();
+    } catch (e) { setErrorLecturas(e.message); }
+    finally { setEliminandoId(null); }
+  }, [lecturasModal, paginaLecturas, cargarLecturasCodigo, load, eliminandoId]);
+
   const manejaTallas = useMemo(() => (data?.productos || []).some((p) => p.detalle1 || p.detalle2), [data]);
   const visibles = useMemo(() => {
     const texto = q.trim().toLowerCase();
@@ -132,7 +182,7 @@ function Comparativo({ local }) {
               <td className="num">{p.existencia.toLocaleString('es-CO')}</td>
               <td className="num">{p.contado.toLocaleString('es-CO')}</td>
               <td className={`num ${p.diferencia < 0 ? 'dif-neg' : p.diferencia > 0 ? 'dif-pos' : ''}`}>{p.diferencia > 0 ? `+${p.diferencia.toLocaleString('es-CO')}` : p.diferencia.toLocaleString('es-CO')}</td>
-              <td><span className={`estado-badge ${p.estado.toLowerCase().replace(' ', '-')}`}>{p.estado}</span></td>
+              <td><span className={`estado-badge ${(p.estado || '').toLowerCase().replace(' ', '-')}`}>{p.estado}</span></td>
             </tr>) : filas.map((p) => <Fragment key={p.referencia}>
               <tr data-testid="fila-referencia" style={{ cursor: 'pointer' }} onClick={() => setRefAbierta(refAbierta === p.referencia ? null : p.referencia)}>
               <td><b>{p.referencia || 'SIN REFERENCIA'}</b><span className="table-sub">{p.estilo ? `${p.estilo} · ` : ''}{p.productos} código(s) · {refAbierta === p.referencia ? 'Ocultar detalle' : 'Ver tallas y códigos'}</span></td>
@@ -142,10 +192,10 @@ function Comparativo({ local }) {
               <td className={`num ${p.diferencia < 0 ? 'dif-neg' : p.diferencia > 0 ? 'dif-pos' : ''}`}>{p.diferencia > 0 ? `+${p.diferencia.toLocaleString('es-CO')}` : p.diferencia.toLocaleString('es-CO')}</td>
               <td className="num">{(p.faltantes || 0).toLocaleString('es-CO')}</td>
               <td className="num">{(p.sobrantes || 0).toLocaleString('es-CO')}</td>
-              <td><span className={`estado-badge ${p.estado.toLowerCase().replace(' ', '-')}`}>{p.estado}</span></td>
+              <td><span className={`estado-badge ${(p.estado || '').toLowerCase().replace(' ', '-')}`}>{p.estado}</span></td>
               </tr>
               {refAbierta === p.referencia && <tr><td colSpan={8} style={{ background: '#fafbfc', padding: '12px 14px' }}>
-                <ReferenciaCodigos productos={productos} referencia={p.referencia} manejaTallas={manejaTallas} />
+                <ReferenciaCodigos productos={productos} referencia={p.referencia} manejaTallas={manejaTallas} onVerLecturas={verLecturas} />
                 {(data?.zonasPorReferencia?.[p.referencia || 'SIN REFERENCIA'] || []).length > 0 && (
                   <div style={{ marginTop: 12 }}>
                     <div className="card-heading" style={{ marginBottom: 6 }}><div><h4 style={{ margin: 0 }}>Zonas donde se escaneó esta referencia</h4><p className="muted small">Cada botón abre el Control de zonas con esa zona seleccionada para ver sus lecturas.</p></div></div>
@@ -172,7 +222,49 @@ function Comparativo({ local }) {
           </div>
         </> : <Empty icon={PackageSearch} title="Sin resultados" text={q || filtro !== 'TODOS' ? 'No hay productos que coincidan con el filtro o la búsqueda.' : 'Aún no hay productos en el archivo maestro.'}/>}
       </Card>
-    </>}
+  </>}
+{lecturasModal && (
+      <Modal title={`Lecturas del código ${lecturasModal}`} subtitle="Lecturas individuales registradas en el inventario activo" onClose={cerrarLecturas}>
+        {cargandoLecturas ? <p className="muted">Cargando lecturas…</p> : errorLecturas ? <Notice type="error" message={errorLecturas} onClose={() => setErrorLecturas('')} /> : lecturasDetalle.length === 0 ? (
+          <p className="empty-inline">Sin lecturas registradas para este código.</p>
+        ) : (
+          <>
+            <p className="muted small">Total: {totalLecturasCodigo} lectura(s). Página {paginaLecturas}.</p>
+            <div className="table-wrap">
+              <table>
+                <thead><tr><th>N°</th><th>Código</th><th>Referencia</th><th>Descripción</th><th>Talla</th><th>Color</th><th>Género</th><th>Estilo</th><th>Subgrupo</th><th>Zona</th><th>Empleado</th><th>Fecha/Hora</th><th>Eliminar</th></tr></thead>
+                <tbody>
+                  {lecturasDetalle.map((it) => (
+                    <tr key={it.id}>
+                      <td>{it.posicion}</td>
+                      <td className="mono">{it.codigoBarras}</td>
+                      <td>{it.referencia || it.item || ''}</td>
+                      <td>{it.descripcion || ''}</td>
+                      <td>{it.talla || ''}</td>
+                      <td>{it.color || ''}</td>
+                      <td>{it.genero || ''}</td>
+                      <td>{it.estilo || ''}</td>
+                      <td>{it.subGrupo || ''}</td>
+                      <td>{it.zonaNombre || `Zona ${it.zonaNumero}`}</td>
+                      <td><span className="nombre-color" style={{ background: colorForUser({ nombre: it.usuarioNombre, color: it.usuarioColor }).bg, color: colorForUser({ nombre: it.usuarioNombre, color: it.usuarioColor }).fg }}>{it.usuarioNombre || '—'}</span></td>
+                      <td>{it.leidoEn ? new Date(it.leidoEn).toLocaleString('es-CO') : ''}</td>
+                      <td><button type="button" className="btn ghost small-btn" disabled={eliminandoId !== null} onClick={() => eliminarLecturaComparativo(it)}>{eliminandoId === it.id ? <span className="spinner"/> : 'Eliminar'}</button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {Math.ceil(totalLecturasCodigo / 50) > 1 && (
+              <div className="cz-paginacion" style={{ marginTop: 10 }}>
+                <button type="button" className="btn ghost small-btn" disabled={paginaLecturas <= 1} onClick={() => { const p = paginaLecturas - 1; setPaginaLecturas(p); cargarLecturasCodigo(lecturasModal, p); }}>Anterior</button>
+                <span className="muted small">Página {paginaLecturas} de {Math.ceil(totalLecturasCodigo / 50)}</span>
+                <button type="button" className="btn ghost small-btn" disabled={paginaLecturas >= Math.ceil(totalLecturasCodigo / 50)} onClick={() => { const p = paginaLecturas + 1; setPaginaLecturas(p); cargarLecturasCodigo(lecturasModal, p); }}>Siguiente</button>
+              </div>
+            )}
+          </>
+        )}
+      </Modal>
+    )}
   </div>;
 }
 
