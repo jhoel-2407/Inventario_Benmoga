@@ -32,7 +32,7 @@ function Comparativo({ local }) {
 
   useEffect(() => {
     let t = null;
-    const handler = (e) => { const ev = e.detail; if (!ev || !['escaneo', 'sesion', 'zona_finalizada', 'escaneo_eliminado'].includes(ev.tipo)) return; if (t) clearTimeout(t); t = setTimeout(load, 500); };
+    const handler = (e) => { const ev = e.detail; if (!ev || !['escaneo', 'sesion', 'zona_finalizada', 'escaneo_eliminado', 'identificacion_codigo'].includes(ev.tipo)) return; if (t) clearTimeout(t); t = setTimeout(load, 500); };
     window.addEventListener('levis:realtime', handler);
     return () => { window.removeEventListener('levis:realtime', handler); if (t) clearTimeout(t); };
   }, [load]);
@@ -58,11 +58,27 @@ function Comparativo({ local }) {
 
   const abrirIdentificar = useCallback((codigo) => {
     setIdentModal(codigo);
-    setIdentAttrs({ referencia: '', descripcion: '', item: '', genero: '', estilo: '', detalle1: '', detalle2: '', subGrupo: '' });
-    setIdentBusqueda('');
-    setIdentFuente('');
     setErrorIdent('');
-  }, []);
+    const prod = (productos || []).find((p) => p.codigoBarras === codigo);
+    const id = prod?.identificacion;
+    if (id) {
+      setIdentAttrs({
+        referencia: id.referencia || '',
+        descripcion: id.descripcion || '',
+        item: id.item || '',
+        genero: id.genero || '',
+        estilo: id.estilo || '',
+        detalle1: id.detalle1 || '',
+        detalle2: id.detalle2 || '',
+        subGrupo: id.subGrupo || '',
+      });
+      setIdentFuente(id.codigoFuente || '');
+    } else {
+      setIdentAttrs({ referencia: '', descripcion: '', item: '', genero: '', estilo: '', detalle1: '', detalle2: '', subGrupo: '' });
+      setIdentFuente('');
+    }
+    setIdentBusqueda('');
+  }, [productos]);
 
   const cerrarIdentificar = useCallback(() => {
     setIdentModal(null);

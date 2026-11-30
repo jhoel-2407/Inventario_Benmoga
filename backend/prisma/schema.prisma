@@ -206,6 +206,7 @@ model EscaneoNovedad {
   usuario       Usuario    @relation(fields: [usuarioId], references: [id])
   @@index([inventarioId])
   @@index([zonaId])
+  @@index([zonaId, leidoEn])
 }
 
 model IdentificacionCodigo {

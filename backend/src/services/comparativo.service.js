@@ -68,14 +68,14 @@ export async function comparativoDeInventario(inventarioId) {
     if (!id) return { ...r, identificado: false, identificacion: null };
     return {
       ...r,
-      item: id.item || r.item || "",
-      descripcion: id.descripcion || r.descripcion || "",
-      genero: id.genero || r.genero || "",
-      estilo: id.estilo || r.estilo || "",
-      detalle1: id.detalle1 || r.detalle1 || "",
-      detalle2: id.detalle2 || r.detalle2 || "",
-      subGrupo: id.subGrupo || r.subGrupo || "",
-      referencia: id.referencia || r.referencia || "",
+      item: id.item != null ? id.item : (r.item || ""),
+      descripcion: id.descripcion != null ? id.descripcion : (r.descripcion || ""),
+      genero: id.genero != null ? id.genero : (r.genero || ""),
+      estilo: id.estilo != null ? id.estilo : (r.estilo || ""),
+      detalle1: id.detalle1 != null ? id.detalle1 : (r.detalle1 || ""),
+      detalle2: id.detalle2 != null ? id.detalle2 : (r.detalle2 || ""),
+      subGrupo: id.subGrupo != null ? id.subGrupo : (r.subGrupo || ""),
+      referencia: id.referencia != null ? id.referencia : (r.referencia || ""),
       esDesconocido: 1,
       identificado: true,
       identificacion: {

@@ -24,6 +24,15 @@ export function invalidarInventarioCache(localId) {
   else inventarioCache.clear();
 }
 
+async function identificacionesPorInventario(inventarioId) {
+  try {
+    const rows = await prisma.identificacionCodigo.findMany({ where: { inventarioId } });
+    return new Map(rows.map((r) => [r.codigoBarras, r]));
+  } catch {
+    return new Map();
+  }
+}
+
 function errorConEstado(mensaje, status, extra = {}) {
   const error = new Error(mensaje);
   error.status = status;
@@ -116,7 +125,12 @@ export async function registrarEscaneo(usuario, codigoBarras) {
           leidoEn: novedad.leidoEn,
           zona: sesion.zona.numero,
           posicion,
-          producto: { descripcion: null },
+          producto: (await (async () => {
+            const ident = await obtenerIdentificacion(inventario.id, codigoBarras);
+            return ident
+              ? { descripcion: ident.descripcion || null, item: ident.item || null, referencia: ident.referencia || null, estilo: ident.estilo || null, genero: ident.genero || null, detalle1: ident.detalle1 || null, detalle2: ident.detalle2 || null, subGrupo: ident.subGrupo || null }
+              : { descripcion: null };
+          })()),
         },
       };
     }
@@ -167,7 +181,13 @@ export async function registrarEscaneo(usuario, codigoBarras) {
         leidoEn: novedad.leidoEn,
         zona: sesion.zona.numero,
         posicion,
-        producto: { descripcion: productoNovedad?.descripcion || null },
+        producto: (await (async () => {
+          const ident = await obtenerIdentificacion(inventario.id, codigoBarras);
+          if (ident) {
+            return { descripcion: ident.descripcion || productoNovedad?.descripcion || null, item: ident.item || null, referencia: ident.referencia || null, estilo: ident.estilo || null, genero: ident.genero || null, detalle1: ident.detalle1 || null, detalle2: ident.detalle2 || null, subGrupo: ident.subGrupo || null };
+          }
+          return { descripcion: productoNovedad?.descripcion || null };
+        })()),
       },
     };
   }
@@ -422,6 +442,8 @@ export async function detalleUsuarioZona(inventarioId, usuarioId, zonaId) {
     }),
   ]);
 
+
+  const idents = await identificacionesPorInventario(inventarioId);
   const items = [
     ...escaneos.map((e) => {
       const info = descriptoresDeInventarioProducto(e.inventarioProducto);
@@ -445,25 +467,29 @@ export async function detalleUsuarioZona(inventarioId, usuarioId, zonaId) {
         subGrupo: info.subGrupo || "",
       };
     }),
-    ...novedades.map((n) => ({
-      id: String(n.id),
-      tipo: "novedad",
-      inventarioId,
-      usuarioId,
-      zonaId,
-      leidoEn: n.leidoEn,
-      codigoBarras: n.codigoLeido,
-      descripcion: n.descripcion || "N/A (no pertenece al inventario)",
-      item: "",
-      cantidad: 1,
-      esNovedad: true,
-      referencia: "",
-      estilo: "",
-      talla: "",
-      color: "",
-      genero: "",
-      subGrupo: "",
-    })),
+    ...novedades.map((n) => {
+      const id = idents.get(n.codigoLeido);
+      return {
+        id: String(n.id),
+        tipo: "novedad",
+        inventarioId,
+        usuarioId,
+        zonaId,
+        leidoEn: n.leidoEn,
+        codigoBarras: n.codigoLeido,
+        descripcion: id?.descripcion || n.descripcion || "N/A (no pertenece al inventario)",
+        item: id?.item || "",
+        cantidad: 1,
+        esNovedad: true,
+        referencia: id?.referencia || "",
+        estilo: id?.estilo || "",
+        talla: id?.detalle1 || "",
+        color: id?.detalle2 || "",
+        genero: id?.genero || "",
+        subGrupo: id?.subGrupo || "",
+        esIdentificado: !!id,
+      };
+    }),
   ].sort((a, b) => new Date(a.leidoEn) - new Date(b.leidoEn));
 
   return items.map((it, idx) => ({ posicion: idx + 1, ...it }));
@@ -473,6 +499,7 @@ export async function detalleZona(inventarioId, zonaId, { usuarioId = null, q = 
   const invId = Number(inventarioId);
   const zId = Number(zonaId);
   const term = String(q || "").trim().toLowerCase();
+  const idents = await identificacionesPorInventario(inventarioId);
 
   const whereEsc = { inventarioId: invId, zonaId: zId };
   if (usuarioId) whereEsc.usuarioId = Number(usuarioId);
@@ -525,27 +552,31 @@ export async function detalleZona(inventarioId, zonaId, { usuarioId = null, q = 
         usuarioColor: e.usuario?.color || null,
       };
     }),
-    ...novedades.map((n) => ({
-      id: String(n.id),
-      tipo: "novedad",
-      inventarioId: invId,
-      usuarioId: n.usuarioId,
-      zonaId: zId,
-      leidoEn: n.leidoEn,
-      codigoBarras: n.codigoLeido,
-      descripcion: n.descripcion || "N/A (no pertenece al inventario)",
-      item: "",
-      cantidad: 1,
-      esNovedad: true,
-      referencia: "",
-      estilo: "",
-      talla: "",
-      color: "",
-      genero: "",
-      subGrupo: "",
-      usuarioNombre: n.usuario?.nombre || "",
-      usuarioColor: n.usuario?.color || null,
-    })),
+    ...novedades.map((n) => {
+      const id = idents.get(n.codigoLeido);
+      return {
+        id: String(n.id),
+        tipo: "novedad",
+        inventarioId: invId,
+        usuarioId: n.usuarioId,
+        zonaId: zId,
+        leidoEn: n.leidoEn,
+        codigoBarras: n.codigoLeido,
+        descripcion: id?.descripcion || n.descripcion || "N/A (no pertenece al inventario)",
+        item: id?.item || "",
+        cantidad: 1,
+        esNovedad: true,
+        referencia: id?.referencia || "",
+        estilo: id?.estilo || "",
+        talla: id?.detalle1 || "",
+        color: id?.detalle2 || "",
+        genero: id?.genero || "",
+        subGrupo: id?.subGrupo || "",
+        usuarioNombre: n.usuario?.nombre || "",
+        usuarioColor: n.usuario?.color || null,
+        esIdentificado: !!id,
+      };
+    }),
   ].sort((a, b) => new Date(a.leidoEn) - new Date(b.leidoEn));
 
   // Filtro por texto (código, referencia, descripción).
@@ -604,6 +635,7 @@ export async function resumenZona(inventarioId, zonaId) {
 export async function detalleCodigo(inventarioId, codigoBarras, { page = 1, pageSize = 50 } = {}) {
   const invId = Number(inventarioId);
   const code = String(codigoBarras || "").trim();
+  const idents = await identificacionesPorInventario(inventarioId);
 
   const [escaneos, novedades] = await Promise.all([
     prisma.escaneo.findMany({
@@ -650,30 +682,34 @@ export async function detalleCodigo(inventarioId, codigoBarras, { page = 1, page
         usuarioColor: e.usuario?.color || null,
       };
     }),
-    ...novedades.map((n) => ({
-      id: String(n.id),
-      tipo: "novedad",
-      inventarioId: invId,
-      usuarioId: n.usuarioId,
-      zonaId: n.zonaId,
-      zonaNumero: n.zona?.numero,
-      zonaNombre: n.zona?.nombre || `Zona ${n.zona?.numero}`,
-      zonaTipo: n.zona?.tipo || "PDV",
-      leidoEn: n.leidoEn,
-      codigoBarras: n.codigoLeido,
-      descripcion: n.descripcion || "N/A (no pertenece al inventario)",
-      item: "",
-      cantidad: 1,
-      esNovedad: true,
-      referencia: "",
-      estilo: "",
-      talla: "",
-      color: "",
-      genero: "",
-      subGrupo: "",
-      usuarioNombre: n.usuario?.nombre || "",
-      usuarioColor: n.usuario?.color || null,
-    })),
+    ...novedades.map((n) => {
+      const id = idents.get(n.codigoLeido);
+      return {
+        id: String(n.id),
+        tipo: "novedad",
+        inventarioId: invId,
+        usuarioId: n.usuarioId,
+        zonaId: n.zonaId,
+        zonaNumero: n.zona?.numero,
+        zonaNombre: n.zona?.nombre || `Zona ${n.zona?.numero}`,
+        zonaTipo: n.zona?.tipo || "PDV",
+        leidoEn: n.leidoEn,
+        codigoBarras: n.codigoLeido,
+        descripcion: id?.descripcion || n.descripcion || "N/A (no pertenece al inventario)",
+        item: id?.item || "",
+        cantidad: 1,
+        esNovedad: true,
+        referencia: id?.referencia || "",
+        estilo: id?.estilo || "",
+        talla: id?.detalle1 || "",
+        color: id?.detalle2 || "",
+        genero: id?.genero || "",
+        subGrupo: id?.subGrupo || "",
+        usuarioNombre: n.usuario?.nombre || "",
+        usuarioColor: n.usuario?.color || null,
+        esIdentificado: !!id,
+      };
+    }),
   ].sort((a, b) => new Date(a.leidoEn) - new Date(b.leidoEn));
 
   const total = items.length;
