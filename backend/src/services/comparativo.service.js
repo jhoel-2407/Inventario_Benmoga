@@ -38,7 +38,7 @@ export async function comparativoDeInventario(inventarioId) {
   // Códigos desconocidos: distintos codigoLeido en EscaneoNovedad que NO están
   // en la maestra de este inventario. Se enriquecen con el catálogo global si
   // el código existe allí (solo para mostrar descripción, sin inventar atributos).
-  const desconocidos = await prisma.$queryRaw`
+  const desconocidosRaw = await prisma.$queryRaw`
     SELECT n.codigoLeido AS codigoBarras,
            COALESCE(p.item, '') AS item,
            COALESCE(p.descripcion, '') AS descripcion,
@@ -47,6 +47,7 @@ export async function comparativoDeInventario(inventarioId) {
            '' AS referencia,
            COALESCE(p.detalle1, '') AS detalle1,
            COALESCE(p.detalle2, '') AS detalle2,
+           COALESCE(p.subGrupo, '') AS subGrupo,
            0 AS existenciaInicial,
            CAST(COUNT(*) AS SIGNED) AS contado,
            1 AS esDesconocido
@@ -57,10 +58,48 @@ export async function comparativoDeInventario(inventarioId) {
                                 FROM InventarioProducto ip2
                                 JOIN Producto p2 ON p2.id = ip2.productoId
                                 WHERE ip2.inventarioId = ${inventarioId})
-    GROUP BY n.codigoLeido, p.item, p.descripcion, p.genero, p.estilo, p.detalle1, p.detalle2
+    GROUP BY n.codigoLeido, p.item, p.descripcion, p.genero, p.estilo, p.detalle1, p.detalle2, p.subGrupo
     ORDER BY n.codigoLeido ASC
   `;
-  return [...conocidos, ...desconocidos];
+  const ids = await prisma.identificacionCodigo.findMany({ where: { inventarioId } });
+  const idMap = new Map(ids.map((i) => [i.codigoBarras, i]));
+  const desconocidos = desconocidosRaw.map((r) => {
+    const id = idMap.get(r.codigoBarras);
+    if (!id) return { ...r, identificado: false, identificacion: null };
+    return {
+      ...r,
+      item: id.item || r.item || "",
+      descripcion: id.descripcion || r.descripcion || "",
+      genero: id.genero || r.genero || "",
+      estilo: id.estilo || r.estilo || "",
+      detalle1: id.detalle1 || r.detalle1 || "",
+      detalle2: id.detalle2 || r.detalle2 || "",
+      subGrupo: id.subGrupo || r.subGrupo || "",
+      referencia: id.referencia || r.referencia || "",
+      esDesconocido: 1,
+      identificado: true,
+      identificacion: {
+        referencia: id.referencia,
+        descripcion: id.descripcion,
+        item: id.item,
+        genero: id.genero,
+        estilo: id.estilo,
+        detalle1: id.detalle1,
+        detalle2: id.detalle2,
+        subGrupo: id.subGrupo,
+        codigoFuente: id.codigoFuente,
+        modalidad: id.modalidad,
+        identificadoPor: id.identificadoPor,
+        identificadoEn: id.identificadoEn,
+        modificadoEn: id.modificadoEn,
+      },
+    };
+  });
+  return [...conocidos, ...desconocidos].map((r) => ({
+    ...r,
+    esDesconocido: Number(r.esDesconocido) === 1,
+    identificado: !!r.identificado,
+  }));
 }
 
 // Clasifica el resultado de un producto frente al maestro.
@@ -93,7 +132,8 @@ export function resumirComparativo(filas) {
     const contado = Number(f.contado) || 0;
     const diferencia = contado - existencia;
     const esDesconocido = Number(f.esDesconocido) === 1;
-    const estado = esDesconocido ? 'SIN IDENTIFICAR' : estadoDeProducto(contado, existencia);
+    const identificado = !!f.identificado;
+    const estado = esDesconocido ? (identificado ? 'IDENTIFICADO' : 'SIN IDENTIFICAR') : estadoDeProducto(contado, existencia);
     if (contado > 0) conConteo++;
     if (estado === 'FALTANTE') faltantes++;
     else if (estado === 'SOBRANTE') sobrantes++;
@@ -116,6 +156,8 @@ export function resumirComparativo(filas) {
       diferencia,
       estado,
       esDesconocido,
+      identificado,
+      identificacion: f.identificacion || null,
     };
   });
   return {
@@ -199,7 +241,7 @@ export function resumirComparativoPorReferencia(filasRef, productosPorCodigo = [
     const ref = p.esDesconocido
       ? (p.codigoBarras || 'SIN REFERENCIA')
       : ((p.referencia || p.item || p.estilo || 'SIN REFERENCIA').trim() || 'SIN REFERENCIA');
-    const cur = porRef.get(ref) || { faltantes: 0, sobrantes: 0, codigosConDiferencia: 0, codigosFaltantes: 0, codigosSobrantes: 0, codigosOk: 0, totalCodigos: 0, esDesconocido: !!p.esDesconocido };
+    const cur = porRef.get(ref) || { faltantes: 0, sobrantes: 0, codigosConDiferencia: 0, codigosFaltantes: 0, codigosSobrantes: 0, codigosOk: 0, totalCodigos: 0, esDesconocido: !!p.esDesconocido, identificado: !!p.identificado };
     const falt = Math.max((Number(p.existencia) || 0) - (Number(p.contado) || 0), 0);
     const sobr = Math.max((Number(p.contado) || 0) - (Number(p.existencia) || 0), 0);
     cur.faltantes += falt;
@@ -225,7 +267,7 @@ export function resumirComparativoPorReferencia(filasRef, productosPorCodigo = [
     const stockMaestro = existencia;
     let estado;
     if (info.esDesconocido) {
-      estado = 'SIN IDENTIFICAR';
+      estado = info.identificado ? "IDENTIFICADO" : "SIN IDENTIFICAR";
     } else if (stockMaestro === 0) {
       estado = contado > 0 ? 'SOBRANTE' : 'OK';
     } else if (contado === 0) {
@@ -264,6 +306,7 @@ export function resumirComparativoPorReferencia(filasRef, productosPorCodigo = [
       codigosSobrantes: info.codigosSobrantes,
       codigosOk: info.codigosOk,
       esDesconocido: !!info.esDesconocido,
+      identificado: !!info.identificado,
     };
   });
 

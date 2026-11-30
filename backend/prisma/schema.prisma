@@ -62,6 +62,7 @@ model Usuario {
   escaneos       Escaneo[]
   inventariosCreados Inventario[]
   escaneosNovedad   EscaneoNovedad[]
+  identificacionesCodigo IdentificacionCodigo[]
 }
 
 model Zona {
@@ -94,6 +95,7 @@ model Inventario {
   escaneos       Escaneo[]
   escaneosNovedad EscaneoNovedad[]
   zonas          Zona[]
+  identificacionesCodigo IdentificacionCodigo[]
   creadoPor      Usuario              @relation(fields: [creadoPorId], references: [id])
   @@index([estado, fechaInventario])
   @@index([localId, estado])
@@ -204,5 +206,27 @@ model EscaneoNovedad {
   usuario       Usuario    @relation(fields: [usuarioId], references: [id])
   @@index([inventarioId])
   @@index([zonaId])
-  @@index([zonaId, leidoEn])
+}
+
+model IdentificacionCodigo {
+  id              Int        @id @default(autoincrement())
+  inventarioId    Int
+  codigoBarras    String     @db.VarChar(64)
+  referencia      String?    @db.VarChar(100)
+  descripcion     String?    @db.VarChar(255)
+  item            String?    @db.VarChar(100)
+  genero          String?    @db.VarChar(50)
+  estilo          String?    @db.VarChar(100)
+  detalle1        String?    @db.VarChar(100)
+  detalle2        String?    @db.VarChar(100)
+  subGrupo        String?    @db.VarChar(100)
+  codigoFuente    String?    @db.VarChar(64)
+  modalidad       String     @default("manual") @db.VarChar(20)
+  identificadoPor Int
+  identificadoEn  DateTime   @default(now())
+  modificadoEn    DateTime   @updatedAt
+  inventario      Inventario @relation(fields: [inventarioId], references: [id])
+  usuario         Usuario    @relation(fields: [identificadoPor], references: [id])
+  @@unique([inventarioId, codigoBarras])
+  @@index([inventarioId])
 }

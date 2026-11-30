@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { detalleCodigo, detalleUsuarioInventario, detalleUsuarioZona, detalleZona, eliminarEscaneo, listarNovedades, registrarEscaneo, resumenMio, resumenZona, escaneosRecientes } from "../services/escaneos.service.js";
+import { detalleCodigo, detalleUsuarioInventario, detalleUsuarioZona, detalleZona, eliminarEscaneo, guardarIdentificacion, eliminarIdentificacion, listarNovedades, obtenerIdentificacion, registrarEscaneo, resumenMio, resumenZona, escaneosRecientes } from "../services/escaneos.service.js";
 
 export async function crear(req, res, next) {
   try {
@@ -108,6 +108,42 @@ export async function detalleCodigoCtrl(req, res, next) {
     const page = req.query.page ? Number(req.query.page) : 1;
     const pageSize = req.query.pageSize ? Number(req.query.pageSize) : 50;
     const data = await detalleCodigo(inventarioId, codigoBarras, { page, pageSize });
+    res.json(data);
+  } catch (error) { next(error); }
+}
+
+export async function guardarIdentificacionCtrl(req, res, next) {
+  try {
+    const inventarioId = Number(req.body?.inventarioId);
+    const codigoBarras = String(req.body?.codigoBarras || "").trim();
+    if (!Number.isInteger(inventarioId) || inventarioId <= 0)
+      return res.status(400).json({ error: "inventarioId es obligatorio." });
+    if (!codigoBarras) return res.status(400).json({ error: "codigoBarras es obligatorio." });
+    const data = {
+      referencia: req.body?.referencia ?? null,
+      descripcion: req.body?.descripcion ?? null,
+      item: req.body?.item ?? null,
+      genero: req.body?.genero ?? null,
+      estilo: req.body?.estilo ?? null,
+      detalle1: req.body?.detalle1 ?? null,
+      detalle2: req.body?.detalle2 ?? null,
+      subGrupo: req.body?.subGrupo ?? null,
+    };
+    const codigoFuente = req.body?.codigoFuente ? String(req.body.codigoFuente).trim() : null;
+    const modalidad = req.body?.modalidad === "copia" ? "copia" : "manual";
+    const saved = await guardarIdentificacion(req.usuario, inventarioId, codigoBarras, data, modalidad, codigoFuente);
+    res.json(saved);
+  } catch (error) { next(error); }
+}
+
+export async function eliminarIdentificacionCtrl(req, res, next) {
+  try {
+    const inventarioId = Number(req.body?.inventarioId || req.query?.inventarioId);
+    const codigoBarras = String(req.body?.codigoBarras || req.query?.codigoBarras || "").trim();
+    if (!Number.isInteger(inventarioId) || inventarioId <= 0)
+      return res.status(400).json({ error: "inventarioId es obligatorio." });
+    if (!codigoBarras) return res.status(400).json({ error: "codigoBarras es obligatorio." });
+    const data = await eliminarIdentificacion(req.usuario, inventarioId, codigoBarras);
     res.json(data);
   } catch (error) { next(error); }
 }

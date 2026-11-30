@@ -49,6 +49,72 @@ function Comparativo({ local }) {
   const [cargandoLecturas, setCargandoLecturas] = useState(false);
   const [errorLecturas, setErrorLecturas] = useState('');
   const [eliminandoId, setEliminandoId] = useState(null);
+  const [identModal, setIdentModal] = useState(null); // codigo desconocido seleccionado
+  const [identAttrs, setIdentAttrs] = useState({ referencia: '', descripcion: '', item: '', genero: '', estilo: '', detalle1: '', detalle2: '', subGrupo: '' });
+  const [identBusqueda, setIdentBusqueda] = useState('');
+  const [identFuente, setIdentFuente] = useState('');
+  const [guardandoIdent, setGuardandoIdent] = useState(false);
+  const [errorIdent, setErrorIdent] = useState('');
+
+  const abrirIdentificar = useCallback((codigo) => {
+    setIdentModal(codigo);
+    setIdentAttrs({ referencia: '', descripcion: '', item: '', genero: '', estilo: '', detalle1: '', detalle2: '', subGrupo: '' });
+    setIdentBusqueda('');
+    setIdentFuente('');
+    setErrorIdent('');
+  }, []);
+
+  const cerrarIdentificar = useCallback(() => {
+    setIdentModal(null);
+    setErrorIdent('');
+  }, []);
+
+  const copiarDe = useCallback((p) => {
+    setIdentAttrs({
+      referencia: p.referencia || '',
+      descripcion: p.descripcion || '',
+      item: p.item || '',
+      genero: p.genero || '',
+      estilo: p.estilo || '',
+      detalle1: p.detalle1 || '',
+      detalle2: p.detalle2 || '',
+      subGrupo: p.subGrupo || '',
+    });
+    setIdentFuente(p.codigoBarras);
+  }, []);
+
+  const guardarIdentificacion = useCallback(async () => {
+    if (!inventario?.id || !identModal) return;
+    setGuardandoIdent(true);
+    setErrorIdent('');
+    try {
+      await api('/api/escaneos/identificar', {
+        method: 'POST',
+        body: JSON.stringify({
+          inventarioId: inventario.id,
+          codigoBarras: identModal,
+          codigoFuente: identFuente || null,
+          modalidad: identFuente ? 'copia' : 'manual',
+          ...identAttrs,
+        }),
+      });
+      await load();
+      cerrarIdentificar();
+    } catch (e) { setErrorIdent(e.message); }
+    finally { setGuardandoIdent(false); }
+  }, [inventario?.id, identModal, identFuente, identAttrs, load, cerrarIdentificar]);
+
+  const resultadosBusquedaIdent = useMemo(() => {
+    const t = identBusqueda.trim().toLowerCase();
+    if (!t) return [];
+    return (productos || []).filter((p) =>
+      (p.codigoBarras || '').toLowerCase().includes(t) ||
+      (p.referencia || '').toLowerCase().includes(t) ||
+      (p.descripcion || '').toLowerCase().includes(t) ||
+      (p.item || '').toLowerCase().includes(t) ||
+      (p.estilo || '').toLowerCase().includes(t)
+    ).slice(0, 20);
+  }, [productos, identBusqueda]);
 
   const cargarLecturasCodigo = useCallback(async (codigo, pg = 1) => {
     if (!inventario?.id || !codigo) return;
@@ -100,6 +166,7 @@ function Comparativo({ local }) {
   else if (filtro === 'SOBRANTE') arr = arr.filter((p) => p.estado === 'SOBRANTE' || p.estado === 'DIFERENCIAS MIXTAS');
   else if (filtro === 'DIFERENCIAS MIXTAS') arr = arr.filter((p) => p.estado === 'DIFERENCIAS MIXTAS');
   else if (filtro === 'SIN IDENTIFICAR') arr = arr.filter((p) => p.estado === 'SIN IDENTIFICAR');
+  else if (filtro === 'IDENTIFICADO') arr = arr.filter((p) => p.identificado);
   else arr = arr.filter((p) => p.estado === filtro);
     if (texto) {
       arr = arr.filter((p) => {
@@ -137,6 +204,7 @@ function Comparativo({ local }) {
     { k: 'SOBRANTE', label: 'Con sobrantes', n: (resVista?.sobrantes || 0) + (resVista?.mixtas || 0), cls: 'amber' },
     { k: 'DIFERENCIAS MIXTAS', label: 'Mixtas', n: resVista?.mixtas || 0, cls: 'amber' },
     { k: 'SIN IDENTIFICAR', label: 'Sin identificar', n: resVista?.sinIdentificar || 0, cls: 'gray' },
+    { k: 'IDENTIFICADO', label: 'Identificados', n: (productos || []).filter((p) => p.identificado).length, cls: 'green' },
     { k: 'OK', label: 'Exactos', n: exactosEscaneados, cls: 'green' },
     { k: 'SIN CONTEO', label: 'Sin conteo', n: resVista?.sinConteo || 0, cls: 'gray' },
     { k: 'SIN STOCK', label: 'Sin stock (0 en maestra)', n: sinStockCount, cls: 'gray' },
@@ -176,7 +244,7 @@ function Comparativo({ local }) {
         </div>
         {filas.length ? <>
           <div className="table-wrap"><table><thead>
-            {vista==='BARRAS' ? <tr><th>Código</th><th>Producto</th><th className="num">Maestra</th><th className="num">Contado</th><th className="num">Diferencia</th><th>Estado</th></tr> : <tr><th>Referencia</th><th>Descripción</th><th className="num">Maestra</th><th className="num">Contado</th><th className="num">Diferencia</th><th className="num">Faltantes</th><th className="num">Sobrantes</th><th>Estado</th></tr>}
+            {vista==='BARRAS' ? <tr><th>Código</th><th>Producto</th><th className="num">Maestra</th><th className="num">Contado</th><th className="num">Diferencia</th><th>Estado</th><th>Identificar</th></tr> : <tr><th>Referencia</th><th>Descripción</th><th className="num">Maestra</th><th className="num">Contado</th><th className="num">Diferencia</th><th className="num">Faltantes</th><th className="num">Sobrantes</th><th>Estado</th><th>Identificar</th></tr>}
           </thead><tbody>
             {vista==='BARRAS' ? filas.map((p) => <tr key={p.codigoBarras} data-testid="fila-producto">
               <td className="mono">{p.codigoBarras}</td>
@@ -185,6 +253,7 @@ function Comparativo({ local }) {
               <td className="num">{p.contado.toLocaleString('es-CO')}</td>
               <td className={`num ${p.diferencia < 0 ? 'dif-neg' : p.diferencia > 0 ? 'dif-pos' : ''}`}>{p.diferencia > 0 ? `+${p.diferencia.toLocaleString('es-CO')}` : p.diferencia.toLocaleString('es-CO')}</td>
               <td><span className={`estado-badge ${(p.estado || '').toLowerCase().replace(' ', '-')}`}>{p.estado}</span></td>
+              <td>{p.esDesconocido || p.identificado ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras)}>{p.identificado ? 'Editar' : 'Identificar'}</button> : '—'}</td>
             </tr>) : filas.map((p) => <Fragment key={p.referencia}>
               <tr data-testid="fila-referencia" style={{ cursor: 'pointer' }} onClick={() => setRefAbierta(refAbierta === p.referencia ? null : p.referencia)}>
               <td><b>{p.referencia || 'SIN REFERENCIA'}</b><span className="table-sub">{p.estilo ? `${p.estilo} · ` : ''}{p.productos} código(s) · {refAbierta === p.referencia ? 'Ocultar detalle' : 'Ver tallas y códigos'}</span></td>
@@ -195,9 +264,10 @@ function Comparativo({ local }) {
               <td className="num">{(p.faltantes || 0).toLocaleString('es-CO')}</td>
               <td className="num">{(p.sobrantes || 0).toLocaleString('es-CO')}</td>
               <td><span className={`estado-badge ${(p.estado || '').toLowerCase().replace(' ', '-')}`}>{p.estado}</span></td>
+              <td>{p.esDesconocido ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras || p.referencia)}>{p.identificado ? 'Editar' : 'Identificar'}</button> : (p.identificado ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras || p.referencia)}>Editar</button> : '—')}</td>
               </tr>
               {refAbierta === p.referencia && <tr><td colSpan={8} style={{ background: '#fafbfc', padding: '12px 14px' }}>
-                <ReferenciaCodigos productos={productos} referencia={p.referencia} manejaTallas={manejaTallas} onVerLecturas={verLecturas} />
+                <ReferenciaCodigos productos={productos} referencia={p.referencia} manejaTallas={manejaTallas} onVerLecturas={verLecturas} onIdentificar={p.esDesconocido ? abrirIdentificar : null} />
                 {(data?.zonasPorReferencia?.[p.referencia || 'SIN REFERENCIA'] || []).length > 0 && (
                   <div style={{ marginTop: 12 }}>
                     <div className="card-heading" style={{ marginBottom: 6 }}><div><h4 style={{ margin: 0 }}>Zonas donde se escaneó esta referencia</h4><p className="muted small">Cada botón abre el Control de zonas con esa zona seleccionada para ver sus lecturas.</p></div></div>
@@ -268,6 +338,58 @@ function Comparativo({ local }) {
       </Modal>
     )}
   </div>;
+  {identModal && (
+    <Modal title={`Identificar código ${identModal}`} subtitle="Asigna atributos al código desconocido. Puedes copiarlos de un producto existente o ingresarlos manualmente." onClose={cerrarIdentificar}>
+      {errorIdent && <Notice type="error" message={errorIdent} onClose={() => setErrorIdent('')} />}
+      <div className="search-box" style={{ marginBottom: 10 }}>
+        <PackageSearch size={16} />
+        <input value={identBusqueda} onChange={(e) => setIdentBusqueda(e.target.value)} placeholder="Buscar referencia, código, descripción o estilo…" />
+      </div>
+      {identBusqueda.trim() && resultadosBusquedaIdent.length > 0 && (
+        <div className="table-wrap" style={{ maxHeight: 180, overflowY: 'auto', marginBottom: 12 }}>
+          <table>
+            <thead><tr><th>Código</th><th>Referencia</th><th>Descripción</th><th>Talla/Color</th><th></th></tr></thead>
+            <tbody>
+              {resultadosBusquedaIdent.map((p) => (
+                <tr key={p.codigoBarras}>
+                  <td className="mono">{p.codigoBarras}</td>
+                  <td>{p.referencia || '—'}</td>
+                  <td>{p.descripcion || '—'}</td>
+                  <td>{[p.detalle1, p.detalle2].filter(Boolean).join(' · ') || '—'}</td>
+                  <td><button type="button" className="btn ghost small-btn" onClick={() => copiarDe(p)}>Copiar</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {identFuente && <p className="muted small" style={{ marginBottom: 8 }}>Fuente copiada: <b className="mono">{identFuente}</b> (puedes editar los campos)</p>}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
+        {[
+          { key: 'referencia', label: 'Referencia' },
+          { key: 'descripcion', label: 'Descripción' },
+          { key: 'item', label: 'Item' },
+          { key: 'genero', label: 'Género' },
+          { key: 'estilo', label: 'Estilo' },
+          { key: 'detalle1', label: 'Talla / Detalle 1' },
+          { key: 'detalle2', label: 'Color / Detalle 2' },
+          { key: 'subGrupo', label: 'Subgrupo' },
+        ].map((f) => (
+          <label key={f.key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span className="muted small">{f.label}</span>
+            <input value={identAttrs[f.key]} onChange={(e) => setIdentAttrs((prev) => ({ ...prev, [f.key]: e.target.value }))} />
+          </label>
+        ))}
+      </div>
+      <div className="action-row" style={{ marginTop: 14, justifyContent: 'flex-end', gap: 8 }}>
+        <button type="button" className="btn ghost" onClick={cerrarIdentificar}>Cancelar</button>
+        <button type="button" className="btn primary" disabled={guardandoIdent} onClick={guardarIdentificacion}>
+          {guardandoIdent ? <span className="spinner" /> : 'Guardar identificación'}
+        </button>
+      </div>
+    </Modal>
+  )}
+
 }
 
 export default Comparativo;

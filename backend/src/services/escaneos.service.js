@@ -684,6 +684,83 @@ export async function detalleCodigo(inventarioId, codigoBarras, { page = 1, page
 
   return { total, page: pg, pageSize: ps, items: pagina };
 }
+export async function obtenerIdentificacion(inventarioId, codigoBarras) {
+  const invId = Number(inventarioId);
+  const code = String(codigoBarras || "").trim();
+  if (!Number.isInteger(invId) || invId <= 0 || !code) return null;
+  return prisma.identificacionCodigo.findUnique({
+    where: { inventarioId_codigoBarras: { inventarioId: invId, codigoBarras: code } },
+    include: { usuario: { select: { id: true, nombre: true, color: true } } },
+  });
+}
+
+export async function guardarIdentificacion(usuario, inventarioId, codigoBarras, data, modalidad, codigoFuente) {
+  const invId = Number(inventarioId);
+  const code = String(codigoBarras || "").trim();
+  if (!Number.isInteger(invId) || invId <= 0) throw errorConEstado("inventarioId inválido.", 400);
+  if (!code) throw errorConEstado("codigoBarras es obligatorio.", 400);
+  if (usuario?.rol !== "ADMINISTRADORA") throw errorConEstado("Sin permisos.", 403);
+
+  // verificar inventario activo y alcance
+  const inv = await prisma.inventario.findUnique({ where: { id: invId }, select: { id: true, estado: true, localId: true } });
+  if (!inv) throw errorConEstado("Inventario no encontrado.", 404);
+  if (inv.estado !== "ACTIVO") throw errorConEstado("No se puede identificar en un inventario finalizado.", 409);
+
+  // verificar que el código tenga lecturas (no identificar códigos sin escaneos)
+  const lecturas = await prisma.escaneoNovedad.count({ where: { inventarioId: invId, codigoLeido: code } });
+  if (lecturas === 0) throw errorConEstado("El código no tiene lecturas registradas.", 400);
+
+  const attrs = {
+    referencia: data?.referencia ?? null,
+    descripcion: data?.descripcion ?? null,
+    item: data?.item ?? null,
+    genero: data?.genero ?? null,
+    estilo: data?.estilo ?? null,
+    detalle1: data?.detalle1 ?? null,
+    detalle2: data?.detalle2 ?? null,
+    subGrupo: data?.subGrupo ?? null,
+  };
+
+  const saved = await prisma.identificacionCodigo.upsert({
+    where: { inventarioId_codigoBarras: { inventarioId: invId, codigoBarras: code } },
+    create: {
+      inventarioId: invId,
+      codigoBarras: code,
+      ...attrs,
+      codigoFuente: codigoFuente || null,
+      modalidad: modalidad || "manual",
+      identificadoPor: usuario.id,
+    },
+    update: {
+      ...attrs,
+      codigoFuente: codigoFuente || null,
+      modalidad: modalidad || "manual",
+      identificadoPor: usuario.id,
+    },
+    include: { usuario: { select: { id: true, nombre: true, color: true } } },
+  });
+
+  emitirLocal(inv.localId, {
+    type: "identificacion_codigo",
+    tipo: "identificacion_codigo",
+    localId: inv.localId,
+    inventarioId: invId,
+    codigoBarras: code,
+  });
+
+  return saved;
+}
+
+export async function eliminarIdentificacion(usuario, inventarioId, codigoBarras) {
+  const invId = Number(inventarioId);
+  const code = String(codigoBarras || "").trim();
+  if (usuario?.rol !== "ADMINISTRADORA") throw errorConEstado("Sin permisos.", 403);
+  const inv = await prisma.inventario.findUnique({ where: { id: invId }, select: { id: true, estado: true } });
+  if (!inv) throw errorConEstado("Inventario no encontrado.", 404);
+  if (inv.estado !== "ACTIVO") throw errorConEstado("No se puede modificar un inventario finalizado.", 409);
+  await prisma.identificacionCodigo.delete({ where: { inventarioId_codigoBarras: { inventarioId: invId, codigoBarras: code } } }).catch(() => {});
+  return { ok: true };
+}
 export async function listarNovedades(inventarioId, zonaId = null, usuarioId = null) {
   const where = { inventarioId };
   if (zonaId) where.zonaId = zonaId;
