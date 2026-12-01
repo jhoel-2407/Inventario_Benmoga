@@ -3,7 +3,7 @@ import { useMemo } from 'react';
 // Detalle de los códigos de barras que componen una referencia (talla, color, etc.).
 // Se reutiliza en Monitoreo y en el Comparativo. `manejaTallas` decide si se muestra
 // la columna del maestro (detalle1/detalle2), para no mostrarla en locales que no la traen.
-function ReferenciaCodigos({ productos = [], referencia, manejaTallas = false, onVerLecturas, onIdentificar, onClasificar }) {
+function ReferenciaCodigos({ productos = [], referencia, manejaTallas = false, onVerLecturas, onIdentificar, onClasificar, clasificacionesMap = {} }) {
   const filas = useMemo(() => {
     if (!referencia) return [];
     return productos
@@ -26,7 +26,7 @@ function ReferenciaCodigos({ productos = [], referencia, manejaTallas = false, o
       {(onVerLecturas || onIdentificar || onClasificar) && <td style={{ whiteSpace: 'nowrap' }}>
         {onVerLecturas && <button type="button" className="btn ghost small-btn" onClick={() => onVerLecturas(p.codigoBarras)}>Ver lecturas</button>}
         {onIdentificar && p.esDesconocido && <button type="button" className="btn ghost small-btn" onClick={() => onIdentificar(p.codigoBarras)} style={{ marginLeft: 4 }}>{p.identificado ? 'Editar' : 'Identificar'}</button>}
-        {onClasificar && (Math.max((Number(p.contado) || 0) - (Number(p.existencia) || 0), 0) > 0 || true) && <button type="button" className="btn ghost small-btn" onClick={() => onClasificar(p.codigoBarras, Math.max((Number(p.contado) || 0) - (Number(p.existencia) || 0), 0))} style={{ marginLeft: 4 }}>Clasificar</button>}
+        {onClasificar && (Math.max((Number(p.contado) || 0) - (Number(p.existencia) || 0), 0) > 0 || (clasificacionesMap[p.codigoBarras]?.total || 0) > 0) && <button type="button" className="btn ghost small-btn" onClick={() => onClasificar(p.codigoBarras, Math.max((Number(p.contado) || 0) - (Number(p.existencia) || 0), 0))} style={{ marginLeft: 4 }}>Clasificar</button>}
       </td>}
     </tr>)}</tbody>
   </table></div>;

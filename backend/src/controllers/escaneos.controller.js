@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { clasificacionesPorCodigo, detalleCodigo, detalleUsuarioInventario, detalleUsuarioZona, detalleZona, eliminarClasificacion, eliminarEscaneo, guardarClasificacion, guardarIdentificacion, eliminarIdentificacion, listarNovedades, obtenerIdentificacion, registrarEscaneo, resumenMio, resumenZona, escaneosRecientes } from "../services/escaneos.service.js";
+import { clasificacionesPorCodigo, clasificacionesPorInventario, detalleCodigo, detalleUsuarioInventario, detalleUsuarioZona, detalleZona, eliminarClasificacion, eliminarEscaneo, guardarClasificacion, guardarIdentificacion, eliminarIdentificacion, listarNovedades, obtenerIdentificacion, registrarEscaneo, resumenMio, resumenZona, escaneosRecientes } from "../services/escaneos.service.js";
 
 export async function crear(req, res, next) {
   try {

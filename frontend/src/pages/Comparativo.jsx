@@ -372,7 +372,7 @@ function Comparativo({ local }) {
               <td>{p.esDesconocido ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras || p.referencia)}>{p.identificado ? 'Editar' : 'Identificar'}</button> : (p.identificado ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras || p.referencia)}>Editar</button> : null)} <button type="button" className="btn ghost small-btn" onClick={() => verLecturas(p.codigoBarras || p.referencia)}>Ver lecturas</button></td>
               </tr>
               {refAbierta === p.referencia && <tr><td colSpan={9} style={{ background: '#fafbfc', padding: '12px 14px' }}>
-                <ReferenciaCodigos productos={productos} referencia={p.referencia} manejaTallas={manejaTallas} onVerLecturas={verLecturas} onIdentificar={p.esDesconocido ? abrirIdentificar : null} onClasificar={abrirClasificar} />
+                <ReferenciaCodigos productos={productos} referencia={p.referencia} manejaTallas={manejaTallas} onVerLecturas={verLecturas} onIdentificar={p.esDesconocido ? abrirIdentificar : null} onClasificar={abrirClasificar} clasificacionesMap={clasificacionesMap} />
                 {(data?.zonasPorReferencia?.[p.referencia || 'SIN REFERENCIA'] || []).length > 0 && (
                   <div style={{ marginTop: 12 }}>
                     <div className="card-heading" style={{ marginBottom: 6 }}><div><h4 style={{ margin: 0 }}>Zonas donde se escaneó esta referencia</h4><p className="muted small">Cada botón abre el Control de zonas con esa zona seleccionada para ver sus lecturas.</p></div></div>
@@ -513,6 +513,7 @@ function Comparativo({ local }) {
               <>
                 <div className="muted small" style={{ marginBottom: 8 }}>
                   Código: <b className="mono">{clasifModal}</b> · Maestra: {prod?.existencia ?? 0} · Contado: {prod?.contado ?? 0} · Disponibles: {disponibles} · Clasificados: {clasificado} · Pendientes: {pendiente}
+                    {Math.max(clasificado - disponibles, 0) > 0 && <span style={{ color: "#b91c1c", marginLeft: 8 }}>⚠ Exceso: {Math.max(clasificado - disponibles, 0)}</span>}
                 </div>
                 {clasificaciones.length > 0 && (
                   <div className="table-wrap" style={{ marginBottom: 12 }}>
