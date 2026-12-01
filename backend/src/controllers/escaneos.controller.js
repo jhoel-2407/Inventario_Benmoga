@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { detalleCodigo, detalleUsuarioInventario, detalleUsuarioZona, detalleZona, eliminarEscaneo, guardarIdentificacion, eliminarIdentificacion, listarNovedades, obtenerIdentificacion, registrarEscaneo, resumenMio, resumenZona, escaneosRecientes } from "../services/escaneos.service.js";
+import { clasificacionesPorCodigo, detalleCodigo, detalleUsuarioInventario, detalleUsuarioZona, detalleZona, eliminarClasificacion, eliminarEscaneo, guardarClasificacion, guardarIdentificacion, eliminarIdentificacion, listarNovedades, obtenerIdentificacion, registrarEscaneo, resumenMio, resumenZona, escaneosRecientes } from "../services/escaneos.service.js";
 
 export async function crear(req, res, next) {
   try {
@@ -148,12 +148,39 @@ export async function eliminarIdentificacionCtrl(req, res, next) {
   } catch (error) { next(error); }
 }
 
-export async function eliminar(req, res, next) {
+export async function clasificacionesCtrl(req, res, next) {
+  try {
+    const inventarioId = Number(req.query.inventarioId);
+    const codigoBarras = String(req.query.codigoBarras || "").trim();
+    if (!Number.isInteger(inventarioId) || inventarioId <= 0)
+      return res.status(400).json({ error: "inventarioId es obligatorio." });
+    if (!codigoBarras) return res.status(400).json({ error: "codigoBarras es obligatorio." });
+    const data = await clasificacionesPorCodigo(inventarioId, codigoBarras);
+    res.json({ clasificaciones: data });
+  } catch (error) { next(error); }
+}
+
+export async function guardarClasificacionCtrl(req, res, next) {
+  try {
+    const inventarioId = Number(req.body?.inventarioId);
+    const codigoBarras = String(req.body?.codigoBarras || "").trim();
+    const clasificacion = String(req.body?.clasificacion || "").trim();
+    const cantidad = Number(req.body?.cantidad);
+    const observacion = req.body?.observacion ?? null;
+    if (!Number.isInteger(inventarioId) || inventarioId <= 0)
+      return res.status(400).json({ error: "inventarioId es obligatorio." });
+    if (!codigoBarras) return res.status(400).json({ error: "codigoBarras es obligatorio." });
+    const data = await guardarClasificacion(req.usuario, inventarioId, codigoBarras, clasificacion, cantidad, observacion);
+    res.json(data);
+  } catch (error) { next(error); }
+}
+
+export async function eliminarClasificacionCtrl(req, res, next) {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0)
-      return res.status(400).json({ error: "Id de lectura invalido." });
-    const data = await eliminarEscaneo(req.usuario, BigInt(id));
+      return res.status(400).json({ error: "Id inválido." });
+    const data = await eliminarClasificacion(req.usuario, id);
     res.json(data);
   } catch (error) { next(error); }
 }
@@ -167,6 +194,16 @@ export async function resumenZonaCtrl(req, res, next) {
     if (!Number.isInteger(zonaId) || zonaId <= 0)
       return res.status(400).json({ error: "zonaId es obligatorio." });
     const data = await resumenZona(inventarioId, zonaId);
+    res.json(data);
+  } catch (error) { next(error); }
+}
+
+export async function eliminar(req, res, next) {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0)
+      return res.status(400).json({ error: 'Id de lectura invalido.' });
+    const data = await eliminarEscaneo(req.usuario, BigInt(id));
     res.json(data);
   } catch (error) { next(error); }
 }

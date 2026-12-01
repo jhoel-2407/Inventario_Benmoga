@@ -797,6 +797,85 @@ export async function eliminarIdentificacion(usuario, inventarioId, codigoBarras
   await prisma.identificacionCodigo.delete({ where: { inventarioId_codigoBarras: { inventarioId: invId, codigoBarras: code } } }).catch(() => {});
   return { ok: true };
 }
+export async function clasificacionesPorCodigo(inventarioId, codigoBarras) {
+  const invId = Number(inventarioId);
+  const code = String(codigoBarras || "").trim();
+  if (!Number.isInteger(invId) || invId <= 0 || !code) return [];
+  return prisma.clasificacionCodigo.findMany({
+    where: { inventarioId: invId, codigoBarras: code },
+    include: { usuario: { select: { id: true, nombre: true, color: true } } },
+    orderBy: { creadoEn: "asc" },
+  });
+}
+
+export async function guardarClasificacion(usuario, inventarioId, codigoBarras, clasificacion, cantidad, observacion) {
+  const invId = Number(inventarioId);
+  const code = String(codigoBarras || "").trim();
+  const tipo = String(clasificacion || "").trim().toUpperCase();
+  const cant = Number(cantidad);
+  if (usuario?.rol !== "ADMINISTRADORA") throw errorConEstado("Sin permisos.", 403);
+  if (!Number.isInteger(invId) || invId <= 0) throw errorConEstado("inventarioId inválido.", 400);
+  if (!code) throw errorConEstado("codigoBarras es obligatorio.", 400);
+  if (!["SOBRANTE_PROPIO", "TROCADO", "OTRA_OBSERVACION"].includes(tipo)) throw errorConEstado("Clasificación inválida.", 400);
+  if (!Number.isInteger(cant) || cant <= 0) throw errorConEstado("Cantidad inválida.", 400);
+  if (tipo === "OTRA_OBSERVACION" && !String(observacion || "").trim()) throw errorConEstado("La observación es obligatoria para Otra observación.", 400);
+
+  const inv = await prisma.inventario.findUnique({ where: { id: invId }, select: { id: true, estado: true, localId: true } });
+  if (!inv) throw errorConEstado("Inventario no encontrado.", 404);
+  if (inv.estado !== "ACTIVO") throw errorConEstado("No se puede clasificar en un inventario finalizado.", 409);
+
+  // verificar que el código tenga lecturas
+  const lecturas = await prisma.escaneoNovedad.count({ where: { inventarioId: invId, codigoLeido: code } });
+  const lecturasOk = await prisma.escaneo.count({ where: { inventarioId: invId, inventarioProducto: { producto: { codigoBarras: code } } } });
+  if (lecturas === 0 && lecturasOk === 0) throw errorConEstado("El código no tiene lecturas registradas.", 400);
+
+  const saved = await prisma.clasificacionCodigo.upsert({
+    where: { inventarioId_codigoBarras_clasificacion: { inventarioId: invId, codigoBarras: code, clasificacion: tipo } },
+    create: {
+      inventarioId: invId,
+      codigoBarras: code,
+      clasificacion: tipo,
+      cantidad: cant,
+      observacion: observacion ? String(observacion).trim() : null,
+      usuarioId: usuario.id,
+    },
+    update: {
+      cantidad: cant,
+      observacion: observacion ? String(observacion).trim() : null,
+      usuarioId: usuario.id,
+    },
+    include: { usuario: { select: { id: true, nombre: true, color: true } } },
+  });
+
+  emitirLocal(inv.localId, {
+    type: "clasificacion_codigo",
+    tipo: "clasificacion_codigo",
+    localId: inv.localId,
+    inventarioId: invId,
+    codigoBarras: code,
+  });
+
+  return saved;
+}
+
+export async function eliminarClasificacion(usuario, id) {
+  const idNum = Number(id);
+  if (!Number.isInteger(idNum) || idNum <= 0) throw errorConEstado("Id inválido.", 400);
+  if (usuario?.rol !== "ADMINISTRADORA") throw errorConEstado("Sin permisos.", 403);
+  const row = await prisma.clasificacionCodigo.findUnique({ where: { id: idNum } });
+  if (!row) throw errorConEstado("Clasificación no encontrada.", 404);
+  const inv = await prisma.inventario.findUnique({ where: { id: row.inventarioId }, select: { estado: true, localId: true } });
+  if (!inv || inv.estado !== "ACTIVO") throw errorConEstado("No se puede modificar un inventario finalizado.", 409);
+  await prisma.clasificacionCodigo.delete({ where: { id: idNum } });
+  emitirLocal(inv.localId, {
+    type: "clasificacion_codigo",
+    tipo: "clasificacion_codigo",
+    localId: inv.localId,
+    inventarioId: row.inventarioId,
+    codigoBarras: row.codigoBarras,
+  });
+  return { ok: true };
+}
 export async function listarNovedades(inventarioId, zonaId = null, usuarioId = null) {
   const where = { inventarioId };
   if (zonaId) where.zonaId = zonaId;
