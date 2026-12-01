@@ -48,6 +48,7 @@ function Comparativo({ local }) {
   const [paginaLecturas, setPaginaLecturas] = useState(1);
   const [cargandoLecturas, setCargandoLecturas] = useState(false);
   const [errorLecturas, setErrorLecturas] = useState('');
+  const [eliminandoId, setEliminandoId] = useState(null);
   const [clasifModal, setClasifModal] = useState(null); // codigo seleccionado
   const [clasificaciones, setClasificaciones] = useState([]);
   const [cargandoClasif, setCargandoClasif] = useState(false);
