@@ -797,7 +797,15 @@ export async function eliminarIdentificacion(usuario, inventarioId, codigoBarras
   await prisma.identificacionCodigo.delete({ where: { inventarioId_codigoBarras: { inventarioId: invId, codigoBarras: code } } }).catch(() => {});
   return { ok: true };
 }
-export async function clasificacionesPorCodigo(inventarioId, codigoBarras) {
+export async function clasificacionesPorInventario(inventarioId) {
+  const invId = Number(inventarioId);
+  if (!Number.isInteger(invId) || invId <= 0) return [];
+  return prisma.clasificacionCodigo.findMany({
+    where: { inventarioId: invId },
+    include: { usuario: { select: { id: true, nombre: true, color: true } } },
+    orderBy: [{ codigoBarras: "asc" }, { creadoEn: "asc" }],
+  });
+}
   const invId = Number(inventarioId);
   const code = String(codigoBarras || "").trim();
   if (!Number.isInteger(invId) || invId <= 0 || !code) return [];

@@ -24,7 +24,26 @@ function Comparativo({ local }) {
   const [refAbierta, setRefAbierta] = useState(null);
   const POR_PAGINA = 50;
   const load = useCallback(async () => {
-    try { const d = await api(`/api/inventarios/comparativo${local?.id ? `?localId=${local.id}` : ''}`); setData(d); setError(''); }
+    try { 
+      const d = await api(`/api/inventarios/comparativo${local?.id ? `?localId=${local.id}` : ''}`); 
+      setData(d); 
+      setError(''); 
+      // clasificaciones del inventario
+      if (d?.inventario?.id) {
+        try {
+          const cl = await api(`/api/escaneos/clasificaciones?inventarioId=${d.inventario.id}`);
+          const map = {};
+          for (const c of (cl.clasificaciones || [])) {
+            if (!map[c.codigoBarras]) map[c.codigoBarras] = { sobrantePropio: 0, trocado: 0, otra: 0, total: 0 };
+            if (c.clasificacion === 'SOBRANTE_PROPIO') map[c.codigoBarras].sobrantePropio += c.cantidad;
+            else if (c.clasificacion === 'TROCADO') map[c.codigoBarras].trocado += c.cantidad;
+            else if (c.clasificacion === 'OTRA_OBSERVACION') map[c.codigoBarras].otra += c.cantidad;
+            map[c.codigoBarras].total += c.cantidad;
+          }
+          setClasificacionesMap(map);
+        } catch { /* silencioso */ }
+      }
+    }
     catch (e) { setError(e.message); } finally { setLoading(false); }
   }, [local?.id]);
   useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
@@ -49,6 +68,7 @@ function Comparativo({ local }) {
   const [cargandoLecturas, setCargandoLecturas] = useState(false);
   const [errorLecturas, setErrorLecturas] = useState('');
   const [eliminandoId, setEliminandoId] = useState(null);
+  const [clasificacionesMap, setClasificacionesMap] = useState({});
   const [clasifModal, setClasifModal] = useState(null); // codigo seleccionado
   const [clasificaciones, setClasificaciones] = useState([]);
   const [cargandoClasif, setCargandoClasif] = useState(false);
@@ -219,6 +239,8 @@ function Comparativo({ local }) {
       setClasificaciones(d.clasificaciones || []);
       setNuevaClasif({ clasificacion: 'SOBRANTE_PROPIO', cantidad: 1, observacion: '' });
       await load();
+      setEditandoClasifId(null);
+      setNuevaClasif({ clasificacion: 'SOBRANTE_PROPIO', cantidad: 1, observacion: '' });
     } catch (e) { setErrorClasif(e.message); }
     finally { setGuardandoClasif(false); }
   }, [inventario?.id, clasifModal, nuevaClasif, load, editandoClasifId]);
@@ -227,11 +249,15 @@ function Comparativo({ local }) {
     if (!window.confirm('¿Retirar esta clasificación?')) return;
     try {
       await api(`/api/escaneos/clasificacion/${id}`, { method: 'DELETE' });
+      if (editandoClasifId === id) {
+        setEditandoClasifId(null);
+        setNuevaClasif({ clasificacion: 'SOBRANTE_PROPIO', cantidad: 1, observacion: '' });
+      }
       const d = await api(`/api/escaneos/clasificaciones?inventarioId=${inventario.id}&codigoBarras=${encodeURIComponent(clasifModal)}`);
       setClasificaciones(d.clasificaciones || []);
       await load();
     } catch (e) { setErrorClasif(e.message); }
-  }, [inventario?.id, clasifModal, load]);
+  }, [inventario?.id, clasifModal, load, editandoClasifId]);
 
   const manejaTallas = useMemo(() => (data?.productos || []).some((p) => p.detalle1 || p.detalle2), [data]);
   const visibles = useMemo(() => {
@@ -327,12 +353,12 @@ function Comparativo({ local }) {
           </thead><tbody>
             {vista==='BARRAS' ? filas.map((p) => <tr key={p.codigoBarras} data-testid="fila-producto">
               <td className="mono">{p.codigoBarras}</td>
-              <td><b>{p.item || '—'}</b><span className="table-sub">{p.descripcion || 'Sin descripción'}{p.estilo ? ` · ${p.estilo}` : ''}{p.referencia ? ` · REF: ${p.referencia}` : ''}</span></td>
+              <td><b>{p.item || '—'}</b><span className="table-sub">{p.descripcion || 'Sin descripción'}{p.estilo ? ` · ${p.estilo}` : ''}{p.referencia ? ` · REF: ${p.referencia}` : ''}{clasificacionesMap[p.codigoBarras] ? ` · Clasificado: ${clasificacionesMap[p.codigoBarras].total} (S:${clasificacionesMap[p.codigoBarras].sobrantePropio} T:${clasificacionesMap[p.codigoBarras].trocado} O:${clasificacionesMap[p.codigoBarras].otra})` : ''}</span></td>
               <td className="num">{p.existencia.toLocaleString('es-CO')}</td>
               <td className="num">{p.contado.toLocaleString('es-CO')}</td>
               <td className={`num ${p.diferencia < 0 ? 'dif-neg' : p.diferencia > 0 ? 'dif-pos' : ''}`}>{p.diferencia > 0 ? `+${p.diferencia.toLocaleString('es-CO')}` : p.diferencia.toLocaleString('es-CO')}</td>
               <td><span className={`estado-badge ${(p.estado || '').toLowerCase().replace(' ', '-')}`}>{p.estado}</span></td>
-              <td>{p.esDesconocido || p.identificado ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras)}>{p.identificado ? 'Editar' : 'Identificar'}</button> : null} <button type="button" className="btn ghost small-btn" onClick={() => verLecturas(p.codigoBarras)}>Ver lecturas</button> {Math.max((Number(p.contado) || 0) - (Number(p.existencia) || 0), 0) > 0 ? <button type="button" className="btn ghost small-btn" onClick={() => abrirClasificar(p.codigoBarras, Math.max((Number(p.contado) || 0) - (Number(p.existencia) || 0), 0))}>Clasificar</button> : null}</td>
+              <td>{p.esDesconocido || p.identificado ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras)}>{p.identificado ? 'Editar' : 'Identificar'}</button> : null} <button type="button" className="btn ghost small-btn" onClick={() => verLecturas(p.codigoBarras)}>Ver lecturas</button> {(Math.max((Number(p.contado) || 0) - (Number(p.existencia) || 0), 0) > 0 || (clasificacionesMap[p.codigoBarras]?.total || 0) > 0) ? <button type="button" className="btn ghost small-btn" onClick={() => abrirClasificar(p.codigoBarras, Math.max((Number(p.contado) || 0) - (Number(p.existencia) || 0), 0))}>Clasificar</button> : null}</td>
             </tr>) : filas.map((p) => <Fragment key={p.referencia}>
               <tr data-testid="fila-referencia" style={{ cursor: 'pointer' }} onClick={() => setRefAbierta(refAbierta === p.referencia ? null : p.referencia)}>
               <td><b>{p.referencia || 'SIN REFERENCIA'}</b><span className="table-sub">{p.estilo ? `${p.estilo} · ` : ''}{p.productos} código(s) · {refAbierta === p.referencia ? 'Ocultar detalle' : 'Ver tallas y códigos'}</span></td>
@@ -346,7 +372,7 @@ function Comparativo({ local }) {
               <td>{p.esDesconocido ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras || p.referencia)}>{p.identificado ? 'Editar' : 'Identificar'}</button> : (p.identificado ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras || p.referencia)}>Editar</button> : null)} <button type="button" className="btn ghost small-btn" onClick={() => verLecturas(p.codigoBarras || p.referencia)}>Ver lecturas</button></td>
               </tr>
               {refAbierta === p.referencia && <tr><td colSpan={9} style={{ background: '#fafbfc', padding: '12px 14px' }}>
-                <ReferenciaCodigos productos={productos} referencia={p.referencia} manejaTallas={manejaTallas} onVerLecturas={verLecturas} onIdentificar={p.esDesconocido ? abrirIdentificar : null} />
+                <ReferenciaCodigos productos={productos} referencia={p.referencia} manejaTallas={manejaTallas} onVerLecturas={verLecturas} onIdentificar={p.esDesconocido ? abrirIdentificar : null} onClasificar={abrirClasificar} />
                 {(data?.zonasPorReferencia?.[p.referencia || 'SIN REFERENCIA'] || []).length > 0 && (
                   <div style={{ marginTop: 12 }}>
                     <div className="card-heading" style={{ marginBottom: 6 }}><div><h4 style={{ margin: 0 }}>Zonas donde se escaneó esta referencia</h4><p className="muted small">Cada botón abre el Control de zonas con esa zona seleccionada para ver sus lecturas.</p></div></div>
@@ -483,9 +509,6 @@ function Comparativo({ local }) {
               ? ['SOBRANTE_PROPIO', 'TROCADO', 'OTRA_OBSERVACION']
               : ['SOBRANTE_PROPIO', 'OTRA_OBSERVACION'];
             if (!opciones.includes(nuevaClasif.clasificacion)) opciones.push(nuevaClasif.clasificacion);
-            if (!opciones.includes(nuevaClasif.clasificacion)) {
-              // auto-correct if current not allowed
-            }
             return (
               <>
                 <div className="muted small" style={{ marginBottom: 8 }}>
@@ -529,7 +552,7 @@ function Comparativo({ local }) {
                   </label>
                 </div>
                 <div className="action-row" style={{ marginTop: 14, justifyContent: 'flex-end', gap: 8 }}>
-                  <button type="button" className="btn ghost" onClick={cerrarClasificar}>Cerrar</button>
+                  <button type="button" className="btn ghost" onClick={() => { if (editandoClasifId) { setEditandoClasifId(null); setNuevaClasif({ clasificacion: 'SOBRANTE_PROPIO', cantidad: 1, observacion: '' }); } else { cerrarClasificar(); } }}>Cancelar</button>
                   <button type="button" className="btn primary" disabled={guardandoClasif} onClick={guardarClasificacion}>
                     {guardandoClasif ? <span className="spinner" /> : (editandoClasifId ? 'Guardar cambios' : 'Guardar clasificación')}
                   </button>

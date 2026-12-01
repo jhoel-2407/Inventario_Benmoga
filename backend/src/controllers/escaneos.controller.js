@@ -151,11 +151,14 @@ export async function eliminarIdentificacionCtrl(req, res, next) {
 export async function clasificacionesCtrl(req, res, next) {
   try {
     const inventarioId = Number(req.query.inventarioId);
-    const codigoBarras = String(req.query.codigoBarras || "").trim();
     if (!Number.isInteger(inventarioId) || inventarioId <= 0)
       return res.status(400).json({ error: "inventarioId es obligatorio." });
-    if (!codigoBarras) return res.status(400).json({ error: "codigoBarras es obligatorio." });
-    const data = await clasificacionesPorCodigo(inventarioId, codigoBarras);
+    const codigoBarras = String(req.query.codigoBarras || "").trim();
+    if (codigoBarras) {
+      const data = await clasificacionesPorCodigo(inventarioId, codigoBarras);
+      return res.json({ clasificaciones: data });
+    }
+    const data = await clasificacionesPorInventario(inventarioId);
     res.json({ clasificaciones: data });
   } catch (error) { next(error); }
 }
