@@ -167,10 +167,11 @@ export async function guardarClasificacionCtrl(req, res, next) {
     const clasificacion = String(req.body?.clasificacion || "").trim();
     const cantidad = Number(req.body?.cantidad);
     const observacion = req.body?.observacion ?? null;
+    const editId = req.body?.id ?? null;
     if (!Number.isInteger(inventarioId) || inventarioId <= 0)
       return res.status(400).json({ error: "inventarioId es obligatorio." });
     if (!codigoBarras) return res.status(400).json({ error: "codigoBarras es obligatorio." });
-    const data = await guardarClasificacion(req.usuario, inventarioId, codigoBarras, clasificacion, cantidad, observacion);
+    const data = await guardarClasificacion(req.usuario, inventarioId, codigoBarras, clasificacion, cantidad, observacion, editId);
     res.json(data);
   } catch (error) { next(error); }
 }

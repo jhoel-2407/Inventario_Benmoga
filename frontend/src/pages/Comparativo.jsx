@@ -54,6 +54,7 @@ function Comparativo({ local }) {
   const [cargandoClasif, setCargandoClasif] = useState(false);
   const [errorClasif, setErrorClasif] = useState('');
   const [nuevaClasif, setNuevaClasif] = useState({ clasificacion: 'SOBRANTE_PROPIO', cantidad: 1, observacion: '' });
+  const [editandoClasifId, setEditandoClasifId] = useState(null);
   const [guardandoClasif, setGuardandoClasif] = useState(false);
   const [identModal, setIdentModal] = useState(null); // codigo desconocido seleccionado
   const [identAttrs, setIdentAttrs] = useState({ referencia: '', descripcion: '', item: '', genero: '', estilo: '', detalle1: '', detalle2: '', subGrupo: '' });
@@ -178,14 +179,18 @@ function Comparativo({ local }) {
 
   const abrirClasificar = useCallback((codigo, disponible) => {
     setClasifModal(codigo);
-    setNuevaClasif({ clasificacion: 'SOBRANTE_PROPIO', cantidad: 1, observacion: '' });
+    const prod = (productos || []).find((p) => p.codigoBarras === codigo);
+    const esDesc = !!prod?.esDesconocido;
+    const opciones = esDesc ? ['SOBRANTE_PROPIO', 'TROCADO', 'OTRA_OBSERVACION'] : ['SOBRANTE_PROPIO', 'OTRA_OBSERVACION'];
+    setNuevaClasif({ clasificacion: opciones[0], cantidad: 1, observacion: '' });
+    setEditandoClasifId(null);
     setErrorClasif('');
     setCargandoClasif(true);
     api(`/api/escaneos/clasificaciones?inventarioId=${inventario.id}&codigoBarras=${encodeURIComponent(codigo)}`)
       .then((d) => setClasificaciones(d.clasificaciones || []))
       .catch((e) => setErrorClasif(e.message))
       .finally(() => setCargandoClasif(false));
-  }, [inventario?.id]);
+  }, [inventario?.id, productos]);
 
   const cerrarClasificar = useCallback(() => {
     setClasifModal(null);
@@ -206,6 +211,7 @@ function Comparativo({ local }) {
           clasificacion: nuevaClasif.clasificacion,
           cantidad: Number(nuevaClasif.cantidad),
           observacion: nuevaClasif.observacion,
+          id: editandoClasifId || undefined,
         }),
       });
       // refrescar clasificaciones
@@ -215,7 +221,7 @@ function Comparativo({ local }) {
       await load();
     } catch (e) { setErrorClasif(e.message); }
     finally { setGuardandoClasif(false); }
-  }, [inventario?.id, clasifModal, nuevaClasif, load]);
+  }, [inventario?.id, clasifModal, nuevaClasif, load, editandoClasifId]);
 
   const eliminarClasificacion = useCallback(async (id) => {
     if (!window.confirm('¿Retirar esta clasificación?')) return;
@@ -467,48 +473,70 @@ function Comparativo({ local }) {
       {errorClasif && <Notice type="error" message={errorClasif} onClose={() => setErrorClasif('')} />}
       {cargandoClasif ? <p className="muted">Cargando…</p> : (
         <>
-          {clasificaciones.length > 0 && (
-            <div className="table-wrap" style={{ marginBottom: 12 }}>
-              <table>
-                <thead><tr><th>Clasificación</th><th>Cantidad</th><th>Observación</th><th>Usuario</th><th></th></tr></thead>
-                <tbody>
-                  {clasificaciones.map((c) => (
-                    <tr key={c.id}>
-                      <td><b>{c.clasificacion === 'SOBRANTE_PROPIO' ? 'Sobrante propio' : c.clasificacion === 'TROCADO' ? 'Trocado' : 'Otra observación'}</b></td>
-                      <td>{c.cantidad}</td>
-                      <td>{c.observacion || '—'}</td>
-                      <td>{c.usuario?.nombre || '—'}</td>
-                      <td><button type="button" className="btn ghost small-btn" onClick={() => eliminarClasificacion(c.id)}>Retirar</button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span className="muted small">Clasificación</span>
-              <select value={nuevaClasif.clasificacion} onChange={(e) => setNuevaClasif((p) => ({ ...p, clasificacion: e.target.value }))}>
-                <option value="SOBRANTE_PROPIO">Sobrante propio</option>
-                <option value="TROCADO">Trocado</option>
-                <option value="OTRA_OBSERVACION">Otra observación</option>
-              </select>
-            </label>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span className="muted small">Cantidad</span>
-              <input type="number" min={1} value={nuevaClasif.cantidad} onChange={(e) => setNuevaClasif((p) => ({ ...p, cantidad: e.target.value }))} />
-            </label>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span className="muted small">Observación {nuevaClasif.clasificacion === 'OTRA_OBSERVACION' ? '(obligatoria)' : '(opcional)'}</span>
-              <input value={nuevaClasif.observacion} onChange={(e) => setNuevaClasif((p) => ({ ...p, observacion: e.target.value }))} />
-            </label>
-          </div>
-          <div className="action-row" style={{ marginTop: 14, justifyContent: 'flex-end', gap: 8 }}>
-            <button type="button" className="btn ghost" onClick={cerrarClasificar}>Cerrar</button>
-            <button type="button" className="btn primary" disabled={guardandoClasif} onClick={guardarClasificacion}>
-              {guardandoClasif ? <span className="spinner" /> : 'Guardar clasificación'}
-            </button>
-          </div>
+          {(() => {
+            const prod = (productos || []).find((p) => p.codigoBarras === clasifModal) || (productosPorRef || []).find((p) => p.codigoBarras === clasifModal);
+            const esDesconocido = !!prod?.esDesconocido;
+            const disponibles = prod ? (esDesconocido ? (Number(prod.contado) || 0) : Math.max((Number(prod.contado) || 0) - (Number(prod.existencia) || 0), 0)) : 0;
+            const clasificado = (clasificaciones || []).reduce((s, c) => s + (c.cantidad || 0), 0);
+            const pendiente = Math.max(disponibles - clasificado, 0);
+            const opciones = esDesconocido
+              ? ['SOBRANTE_PROPIO', 'TROCADO', 'OTRA_OBSERVACION']
+              : ['SOBRANTE_PROPIO', 'OTRA_OBSERVACION'];
+            if (!opciones.includes(nuevaClasif.clasificacion)) opciones.push(nuevaClasif.clasificacion);
+            if (!opciones.includes(nuevaClasif.clasificacion)) {
+              // auto-correct if current not allowed
+            }
+            return (
+              <>
+                <div className="muted small" style={{ marginBottom: 8 }}>
+                  Código: <b className="mono">{clasifModal}</b> · Maestra: {prod?.existencia ?? 0} · Contado: {prod?.contado ?? 0} · Disponibles: {disponibles} · Clasificados: {clasificado} · Pendientes: {pendiente}
+                </div>
+                {clasificaciones.length > 0 && (
+                  <div className="table-wrap" style={{ marginBottom: 12 }}>
+                    <table>
+                      <thead><tr><th>Clasificación</th><th>Cantidad</th><th>Observación</th><th>Usuario</th><th></th></tr></thead>
+                      <tbody>
+                        {clasificaciones.map((c) => (
+                          <tr key={c.id}>
+                            <td><b>{c.clasificacion === 'SOBRANTE_PROPIO' ? 'Sobrante propio' : c.clasificacion === 'TROCADO' ? 'Trocado' : 'Otra observación'}</b></td>
+                            <td>{c.cantidad}</td>
+                            <td>{c.observacion || '—'}</td>
+                            <td>{c.usuario?.nombre || '—'}</td>
+                            <td style={{ whiteSpace: 'nowrap' }}>
+                              <button type="button" className="btn ghost small-btn" onClick={() => { setEditandoClasifId(c.id); setNuevaClasif({ clasificacion: c.clasificacion, cantidad: c.cantidad, observacion: c.observacion || '' }); }}>Editar</button>
+                              <button type="button" className="btn ghost small-btn" onClick={() => eliminarClasificacion(c.id)} style={{ marginLeft: 4 }}>Retirar</button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <span className="muted small">Clasificación</span>
+                    <select value={nuevaClasif.clasificacion} onChange={(e) => setNuevaClasif((p) => ({ ...p, clasificacion: e.target.value }))}>
+                      {opciones.map((o) => <option key={o} value={o}>{o === 'SOBRANTE_PROPIO' ? 'Sobrante propio' : o === 'TROCADO' ? 'Trocado' : 'Otra observación'}</option>)}
+                    </select>
+                  </label>
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <span className="muted small">Cantidad</span>
+                    <input type="number" min={1} value={nuevaClasif.cantidad} onChange={(e) => setNuevaClasif((p) => ({ ...p, cantidad: e.target.value }))} />
+                  </label>
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <span className="muted small">Observación {nuevaClasif.clasificacion === 'OTRA_OBSERVACION' ? '(obligatoria)' : '(opcional)'}</span>
+                    <input value={nuevaClasif.observacion} onChange={(e) => setNuevaClasif((p) => ({ ...p, observacion: e.target.value }))} />
+                  </label>
+                </div>
+                <div className="action-row" style={{ marginTop: 14, justifyContent: 'flex-end', gap: 8 }}>
+                  <button type="button" className="btn ghost" onClick={cerrarClasificar}>Cerrar</button>
+                  <button type="button" className="btn primary" disabled={guardandoClasif} onClick={guardarClasificacion}>
+                    {guardandoClasif ? <span className="spinner" /> : (editandoClasifId ? 'Guardar cambios' : 'Guardar clasificación')}
+                  </button>
+                </div>
+              </>
+            );
+          })()}
         </>
       )}
     </Modal>

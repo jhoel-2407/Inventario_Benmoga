@@ -808,44 +808,86 @@ export async function clasificacionesPorCodigo(inventarioId, codigoBarras) {
   });
 }
 
-export async function guardarClasificacion(usuario, inventarioId, codigoBarras, clasificacion, cantidad, observacion) {
+export async function guardarClasificacion(usuario, inventarioId, codigoBarras, clasificacion, cantidad, observacion, editId = null) {
   const invId = Number(inventarioId);
   const code = String(codigoBarras || "").trim();
   const tipo = String(clasificacion || "").trim().toUpperCase();
   const cant = Number(cantidad);
   if (usuario?.rol !== "ADMINISTRADORA") throw errorConEstado("Sin permisos.", 403);
-  if (!Number.isInteger(invId) || invId <= 0) throw errorConEstado("inventarioId inválido.", 400);
+  if (!Number.isInteger(invId) || invId <= 0) throw errorConEstado("inventarioId invalido.", 400);
   if (!code) throw errorConEstado("codigoBarras es obligatorio.", 400);
-  if (!["SOBRANTE_PROPIO", "TROCADO", "OTRA_OBSERVACION"].includes(tipo)) throw errorConEstado("Clasificación inválida.", 400);
-  if (!Number.isInteger(cant) || cant <= 0) throw errorConEstado("Cantidad inválida.", 400);
-  if (tipo === "OTRA_OBSERVACION" && !String(observacion || "").trim()) throw errorConEstado("La observación es obligatoria para Otra observación.", 400);
+  if (!["SOBRANTE_PROPIO", "TROCADO", "OTRA_OBSERVACION"].includes(tipo)) throw errorConEstado("Clasificacion invalida.", 400);
+  if (!Number.isInteger(cant) || cant <= 0) throw errorConEstado("Cantidad invalida.", 400);
+  if (tipo === "OTRA_OBSERVACION" && !String(observacion || "").trim()) throw errorConEstado("La observacion es obligatoria para Otra observacion.", 400);
 
   const inv = await prisma.inventario.findUnique({ where: { id: invId }, select: { id: true, estado: true, localId: true } });
   if (!inv) throw errorConEstado("Inventario no encontrado.", 404);
   if (inv.estado !== "ACTIVO") throw errorConEstado("No se puede clasificar en un inventario finalizado.", 409);
 
-  // verificar que el código tenga lecturas
-  const lecturas = await prisma.escaneoNovedad.count({ where: { inventarioId: invId, codigoLeido: code } });
-  const lecturasOk = await prisma.escaneo.count({ where: { inventarioId: invId, inventarioProducto: { producto: { codigoBarras: code } } } });
-  if (lecturas === 0 && lecturasOk === 0) throw errorConEstado("El código no tiene lecturas registradas.", 400);
-
-  const saved = await prisma.clasificacionCodigo.upsert({
-    where: { inventarioId_codigoBarras_clasificacion: { inventarioId: invId, codigoBarras: code, clasificacion: tipo } },
-    create: {
-      inventarioId: invId,
-      codigoBarras: code,
-      clasificacion: tipo,
-      cantidad: cant,
-      observacion: observacion ? String(observacion).trim() : null,
-      usuarioId: usuario.id,
-    },
-    update: {
-      cantidad: cant,
-      observacion: observacion ? String(observacion).trim() : null,
-      usuarioId: usuario.id,
-    },
-    include: { usuario: { select: { id: true, nombre: true, color: true } } },
+  // Determinar origen: conocido (en maestra) vs desconocido.
+  const enMaestra = await prisma.inventarioProducto.findFirst({
+    where: { inventarioId: invId, producto: { codigoBarras: code } },
+    select: { id: true, existenciaInicial: true },
   });
+  const esDesconocido = !enMaestra;
+  let identificado = false;
+  if (esDesconocido) {
+    const ident = await prisma.identificacionCodigo.findUnique({ where: { inventarioId_codigoBarras: { inventarioId: invId, codigoBarras: code } } });
+    identificado = !!ident;
+    if (!identificado) throw errorConEstado("El codigo debe identificarse antes de clasificarse.", 400);
+  } else {
+    if (tipo === "TROCADO") throw errorConEstado("No se puede clasificar como Trocado un codigo original de la maestra.", 400);
+  }
+
+  // Lecturas.
+  const lecturasNov = await prisma.escaneoNovedad.count({ where: { inventarioId: invId, codigoLeido: code } });
+  const lecturasOk = await prisma.escaneo.count({ where: { inventarioId: invId, inventarioProducto: { producto: { codigoBarras: code } } } });
+  const totalLecturas = lecturasNov + lecturasOk;
+  if (totalLecturas === 0) throw errorConEstado("El codigo no tiene lecturas registradas.", 400);
+
+  // Disponibles.
+  const existencia = enMaestra ? (Number(enMaestra.existenciaInicial) || 0) : 0;
+  const disponibles = esDesconocido ? totalLecturas : Math.max(totalLecturas - existencia, 0);
+  if (disponibles <= 0) throw errorConEstado("No hay unidades disponibles para clasificar.", 400);
+
+  // Suma de clasificaciones existentes (excluyendo el registro en edicion).
+  const existentes = await prisma.clasificacionCodigo.findMany({
+    where: { inventarioId: invId, codigoBarras: code, ...(editId ? { NOT: { id: Number(editId) } } : {}) },
+    select: { cantidad: true },
+  });
+  const yaClasificado = existentes.reduce((s, c) => s + (c.cantidad || 0), 0);
+  if (yaClasificado + cant > disponibles) {
+    throw errorConEstado("La cantidad supera las unidades disponibles para clasificar.", 400);
+  }
+
+  let saved;
+  if (editId) {
+    const idNum = Number(editId);
+    const row = await prisma.clasificacionCodigo.findUnique({ where: { id: idNum } });
+    if (!row || row.inventarioId !== invId || row.codigoBarras !== code) throw errorConEstado("Clasificacion no encontrada.", 404);
+    saved = await prisma.clasificacionCodigo.update({
+      where: { id: idNum },
+      data: {
+        clasificacion: tipo,
+        cantidad: cant,
+        observacion: observacion ? String(observacion).trim() : null,
+        usuarioId: usuario.id,
+      },
+      include: { usuario: { select: { id: true, nombre: true, color: true } } },
+    });
+  } else {
+    saved = await prisma.clasificacionCodigo.create({
+      data: {
+        inventarioId: invId,
+        codigoBarras: code,
+        clasificacion: tipo,
+        cantidad: cant,
+        observacion: observacion ? String(observacion).trim() : null,
+        usuarioId: usuario.id,
+      },
+      include: { usuario: { select: { id: true, nombre: true, color: true } } },
+    });
+  }
 
   emitirLocal(inv.localId, {
     type: "clasificacion_codigo",
@@ -857,7 +899,6 @@ export async function guardarClasificacion(usuario, inventarioId, codigoBarras, 
 
   return saved;
 }
-
 export async function eliminarClasificacion(usuario, id) {
   const idNum = Number(id);
   if (!Number.isInteger(idNum) || idNum <= 0) throw errorConEstado("Id inválido.", 400);

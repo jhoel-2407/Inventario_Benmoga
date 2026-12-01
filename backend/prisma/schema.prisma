@@ -223,7 +223,6 @@ model ClasificacionCodigo {
   modificadoEn    DateTime   @updatedAt
   inventario      Inventario @relation(fields: [inventarioId], references: [id])
   usuario         Usuario    @relation(fields: [usuarioId], references: [id])
-  @@unique([inventarioId, codigoBarras, clasificacion])
   @@index([inventarioId])
   @@index([inventarioId, codigoBarras])
 }
