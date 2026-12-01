@@ -79,6 +79,8 @@ export async function generarReporteExcel(id) {
       },
     }),
   ]);
+  const identificaciones = await prisma.identificacionCodigo.findMany({ where: { inventarioId: id } });
+  const idMap = new Map(identificaciones.map((i) => [i.codigoBarras, i]));
 
   const sinDesc = novedades.filter((n) => !n.descripcion).map((n) => n.codigoLeido);
   const globales = sinDesc.length
@@ -327,8 +329,20 @@ export async function generarReporteExcel(id) {
 
     let genero = "", linea = "", talla = "", colorProd = "", item = "", desc = "", referencia = "", subGrupo = "";
     if (esNov) {
-      desc = "N/A"; genero = "N/A"; linea = "N/A"; talla = "N/A"; colorProd = "N/A"; item = "N/A";
-      referencia = "N/A"; subGrupo = "N/A";
+      const ident = idMap.get(codigo);
+      if (ident) {
+        desc = ident.descripcion || "N/A";
+        genero = ident.genero || "N/A";
+        linea = ident.estilo || "N/A";
+        talla = ident.detalle1 || "N/A";
+        colorProd = ident.detalle2 || "N/A";
+        item = ident.item || "N/A";
+        referencia = ident.referencia || "N/A";
+        subGrupo = ident.subGrupo || "N/A";
+      } else {
+        desc = "N/A"; genero = "N/A"; linea = "N/A"; talla = "N/A"; colorProd = "N/A"; item = "N/A";
+        referencia = "N/A"; subGrupo = "N/A";
+      }
     } else {
       const ip = entry.e.inventarioProducto;
       const prod = ip?.producto;
@@ -356,7 +370,19 @@ export async function generarReporteExcel(id) {
     const invFila = codeKeys(codigo).map((k) => invRowMap.get(k)).find(Boolean);
     for (const [colScan, colInv] of columnas) {
       const cell = fila.getCell(colScan);
-      if (esNov) { cell.value = "N/A"; continue; }
+      if (esNov) {
+        const ident = idMap.get(codigo);
+        if (ident) {
+          const h = lecturaHeaders[colScan - 1];
+          const field = h ? headerToField(h) : null;
+          const identValores = { item: ident.item || "", desc: ident.descripcion || "", genero: ident.genero || "", linea: ident.estilo || "", talla: ident.detalle1 || "", colorProd: ident.detalle2 || "", referencia: ident.referencia || "", subGrupo: ident.subGrupo || "" };
+          const v = field ? identValores[field] : undefined;
+          cell.value = v ? v : "N/A";
+        } else {
+          cell.value = "N/A";
+        }
+        continue;
+      }
       const resultado = invFila ? safeResult(invSheet.getRow(invFila).getCell(colInv).value) : null;
       const formula = formulaVLOOKUP({
         codeCol,

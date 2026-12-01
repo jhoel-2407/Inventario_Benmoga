@@ -133,7 +133,7 @@ export function resumirComparativo(filas) {
     const diferencia = contado - existencia;
     const esDesconocido = Number(f.esDesconocido) === 1;
     const identificado = !!f.identificado;
-    const estado = esDesconocido ? (identificado ? 'IDENTIFICADO' : 'SIN IDENTIFICAR') : estadoDeProducto(contado, existencia);
+    const estado = estadoDeProducto(contado, existencia);
     if (contado > 0) conConteo++;
     if (estado === 'FALTANTE') faltantes++;
     else if (estado === 'SOBRANTE') sobrantes++;
@@ -213,21 +213,22 @@ export async function comparativoPorReferencia(inventarioId) {
   `;
   // Códigos desconocidos: cada uno es su propia "referencia" (clave = código).
   const desconocidos = await prisma.$queryRaw`
-    SELECT n.codigoLeido AS referencia,
-           COALESCE(MAX(p.descripcion), '') AS descripcion,
-           COALESCE(MAX(p.estilo), '') AS estilo,
+    SELECT COALESCE(NULLIF(ic.referencia, ''), n.codigoLeido) AS referencia,
+           COALESCE(ic.descripcion, p.descripcion, '') AS descripcion,
+           COALESCE(ic.estilo, p.estilo, '') AS estilo,
            1 AS productos,
            0 AS existenciaInicial,
            CAST(COUNT(*) AS SIGNED) AS contado
     FROM EscaneoNovedad n
     LEFT JOIN Producto p ON p.codigoBarras = n.codigoLeido
+    LEFT JOIN IdentificacionCodigo ic ON ic.codigoBarras = n.codigoLeido AND ic.inventarioId = n.inventarioId
     WHERE n.inventarioId = ${inventarioId}
       AND n.codigoLeido NOT IN (SELECT p2.codigoBarras
                                 FROM InventarioProducto ip2
                                 JOIN Producto p2 ON p2.id = ip2.productoId
                                 WHERE ip2.inventarioId = ${inventarioId})
-    GROUP BY n.codigoLeido, p.descripcion, p.estilo
-    ORDER BY n.codigoLeido ASC
+    GROUP BY COALESCE(NULLIF(ic.referencia, ''), n.codigoLeido), ic.descripcion, p.descripcion, ic.estilo, p.estilo
+    ORDER BY referencia ASC
   `;
   return [...conocidos, ...desconocidos];
 }
@@ -266,9 +267,7 @@ export function resumirComparativoPorReferencia(filasRef, productosPorCodigo = [
     const sobr = info.totalCodigos > 0 ? info.sobrantes : Math.max(contado - existencia, 0);
     const stockMaestro = existencia;
     let estado;
-    if (info.esDesconocido) {
-      estado = info.identificado ? "IDENTIFICADO" : "SIN IDENTIFICAR";
-    } else if (stockMaestro === 0) {
+    if (stockMaestro === 0) {
       estado = contado > 0 ? 'SOBRANTE' : 'OK';
     } else if (contado === 0) {
       estado = 'SIN CONTEO';

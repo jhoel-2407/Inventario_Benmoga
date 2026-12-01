@@ -181,7 +181,7 @@ function Comparativo({ local }) {
     else if (filtro === 'FALTANTE') arr = arr.filter((p) => p.estado === 'FALTANTE' || p.estado === 'DIFERENCIAS MIXTAS');
   else if (filtro === 'SOBRANTE') arr = arr.filter((p) => p.estado === 'SOBRANTE' || p.estado === 'DIFERENCIAS MIXTAS');
   else if (filtro === 'DIFERENCIAS MIXTAS') arr = arr.filter((p) => p.estado === 'DIFERENCIAS MIXTAS');
-  else if (filtro === 'SIN IDENTIFICAR') arr = arr.filter((p) => p.estado === 'SIN IDENTIFICAR');
+  else if (filtro === 'SIN IDENTIFICAR') arr = arr.filter((p) => p.esDesconocido && !p.identificado);
   else if (filtro === 'IDENTIFICADO') arr = arr.filter((p) => p.identificado);
   else arr = arr.filter((p) => p.estado === filtro);
     if (texto) {
@@ -219,8 +219,8 @@ function Comparativo({ local }) {
     { k: 'FALTANTE', label: 'Con faltantes', n: (resVista?.faltantes || 0) + (resVista?.mixtas || 0), cls: 'red' },
     { k: 'SOBRANTE', label: 'Con sobrantes', n: (resVista?.sobrantes || 0) + (resVista?.mixtas || 0), cls: 'amber' },
     { k: 'DIFERENCIAS MIXTAS', label: 'Mixtas', n: resVista?.mixtas || 0, cls: 'amber' },
-    { k: 'SIN IDENTIFICAR', label: 'Sin identificar', n: resVista?.sinIdentificar || 0, cls: 'gray' },
-    { k: 'IDENTIFICADO', label: 'Identificados', n: (productos || []).filter((p) => p.identificado).length, cls: 'green' },
+    { k: 'SIN IDENTIFICAR', label: 'Sin identificar', n: (vista === 'REFERENCIA' ? productosPorRef : productos).filter((p) => p.esDesconocido && !p.identificado).length, cls: 'gray' },
+    { k: 'IDENTIFICADO', label: 'Identificados', n: (vista === 'REFERENCIA' ? productosPorRef : productos).filter((p) => p.identificado).length, cls: 'green' },
     { k: 'OK', label: 'Exactos', n: exactosEscaneados, cls: 'green' },
     { k: 'SIN CONTEO', label: 'Sin conteo', n: resVista?.sinConteo || 0, cls: 'gray' },
     { k: 'SIN STOCK', label: 'Sin stock (0 en maestra)', n: sinStockCount, cls: 'gray' },
@@ -260,7 +260,7 @@ function Comparativo({ local }) {
         </div>
         {filas.length ? <>
           <div className="table-wrap"><table><thead>
-            {vista==='BARRAS' ? <tr><th>Código</th><th>Producto</th><th className="num">Maestra</th><th className="num">Contado</th><th className="num">Diferencia</th><th>Estado</th><th>Acciones</th></tr> : <tr><th>Referencia</th><th>Descripción</th><th className="num">Maestra</th><th className="num">Contado</th><th className="num">Diferencia</th><th className="num">Faltantes</th><th className="num">Sobrantes</th><th>Estado</th><th>Acciones</th></tr>}
+            {vista==='BARRAS' ? <tr><th>Código</th><th>Producto</th><th className="num">Maestra</th><th className="num">Contado</th><th className="num">Diferencia</th><th>Estado</th><th>Acciones</th></tr> : <tr><th>Referencia</th><th>Descripción</th><th className="num">Maestra</th><th className="num">Contado</th><th className="num">Diferencia</th><th className="num">Faltantes</th><th className="num">Sobrantes</th><th>Estado</th></tr>}
           </thead><tbody>
             {vista==='BARRAS' ? filas.map((p) => <tr key={p.codigoBarras} data-testid="fila-producto">
               <td className="mono">{p.codigoBarras}</td>
