@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { detalleCodigo, detalleUsuarioInventario, detalleUsuarioZona, detalleZona, eliminarEscaneo, guardarIdentificacion, eliminarIdentificacion, listarNovedades, obtenerIdentificacion, registrarEscaneo, resumenMio, resumenZona, escaneosRecientes } from "../services/escaneos.service.js";
+import { detalleCodigo, detalleUsuarioInventario, detalleUsuarioZona, detalleZona, eliminarEscaneo, eliminarSobranteConfirmado, guardarIdentificacion, eliminarIdentificacion, guardarSobranteConfirmado, listarNovedades, obtenerIdentificacion, registrarEscaneo, resumenMio, resumenZona, sobrantesPorInventario, escaneosRecientes } from "../services/escaneos.service.js";
 
 export async function crear(req, res, next) {
   try {
@@ -170,3 +170,37 @@ export async function resumenZonaCtrl(req, res, next) {
     res.json(data);
   } catch (error) { next(error); }
 }
+
+export async function sobrantesCtrl(req, res, next) {
+  try {
+    const inventarioId = Number(req.query.inventarioId);
+    if (!Number.isInteger(inventarioId) || inventarioId <= 0)
+      return res.status(400).json({ error: "inventarioId es obligatorio." });
+    const data = await sobrantesPorInventario(inventarioId);
+    res.json({ confirmaciones: data });
+  } catch (error) { next(error); }
+}
+
+export async function guardarSobranteCtrl(req, res, next) {
+  try {
+    const inventarioId = Number(req.body?.inventarioId);
+    const codigoBarras = String(req.body?.codigoBarras || "").trim();
+    const cantidad = Number(req.body?.cantidad);
+    const editId = req.body?.id ?? null;
+    if (!Number.isInteger(inventarioId) || inventarioId <= 0)
+      return res.status(400).json({ error: "inventarioId es obligatorio." });
+    if (!codigoBarras) return res.status(400).json({ error: "codigoBarras es obligatorio." });
+    const data = await guardarSobranteConfirmado(req.usuario, inventarioId, codigoBarras, cantidad, editId);
+    res.json(data);
+  } catch (error) { next(error); }
+}
+
+export async function eliminarSobranteCtrl(req, res, next) {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "Id invalido." });
+    const data = await eliminarSobranteConfirmado(req.usuario, id);
+    res.json(data);
+  } catch (error) { next(error); }
+}
+

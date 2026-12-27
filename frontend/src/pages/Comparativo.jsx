@@ -24,7 +24,23 @@ function Comparativo({ local }) {
   const [refAbierta, setRefAbierta] = useState(null);
   const POR_PAGINA = 50;
   const load = useCallback(async () => {
-    try { const d = await api(`/api/inventarios/comparativo${local?.id ? `?localId=${local.id}` : ''}`); setData(d); setError(''); }
+    try {
+      const d = await api(`/api/inventarios/comparativo${local?.id ? `?localId=${local.id}` : ''}`);
+      setData(d);
+      setError('');
+      if (d?.inventario?.id) {
+        try {
+          const s = await api(`/api/escaneos/sobrantes?inventarioId=${d.inventario.id}`);
+          const map = {};
+          for (const c of (s.confirmaciones || [])) {
+            if (!map[c.codigoBarras]) map[c.codigoBarras] = { total: 0, registros: [] };
+            map[c.codigoBarras].total += c.cantidad;
+            map[c.codigoBarras].registros.push(c);
+          }
+          setSobrantesMap(map);
+        } catch { /* silencioso */ }
+      }
+    }
     catch (e) { setError(e.message); } finally { setLoading(false); }
   }, [local?.id]);
   useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
@@ -32,7 +48,7 @@ function Comparativo({ local }) {
 
   useEffect(() => {
     let t = null;
-    const handler = (e) => { const ev = e.detail; if (!ev || !['escaneo', 'sesion', 'zona_finalizada', 'escaneo_eliminado', 'identificacion_codigo'].includes(ev.tipo)) return; if (t) clearTimeout(t); t = setTimeout(load, 500); };
+    const handler = (e) => { const ev = e.detail; if (!ev || !['escaneo', 'sesion', 'zona_finalizada', 'escaneo_eliminado', 'identificacion_codigo', 'sobrante_confirmado'].includes(ev.tipo)) return; if (t) clearTimeout(t); t = setTimeout(load, 500); };
     window.addEventListener('levis:realtime', handler);
     return () => { window.removeEventListener('levis:realtime', handler); if (t) clearTimeout(t); };
   }, [load]);
@@ -49,6 +65,12 @@ function Comparativo({ local }) {
   const [cargandoLecturas, setCargandoLecturas] = useState(false);
   const [errorLecturas, setErrorLecturas] = useState('');
   const [eliminandoId, setEliminandoId] = useState(null);
+  const [sobrantesMap, setSobrantesMap] = useState({});
+  const [sobranteModal, setSobranteModal] = useState(null);
+  const [sobranteCantidad, setSobranteCantidad] = useState('');
+  const [sobranteEditId, setSobranteEditId] = useState(null);
+  const [errorSobrante, setErrorSobrante] = useState('');
+  const [guardandoSobrante, setGuardandoSobrante] = useState(false);
   const [identModal, setIdentModal] = useState(null); // codigo desconocido seleccionado
   const [identAttrs, setIdentAttrs] = useState({ referencia: '', descripcion: '', item: '', genero: '', estilo: '', detalle1: '', detalle2: '', subGrupo: '' });
   const [identBusqueda, setIdentBusqueda] = useState('');
@@ -170,6 +192,46 @@ function Comparativo({ local }) {
     finally { setEliminandoId(null); }
   }, [lecturasModal, paginaLecturas, cargarLecturasCodigo, load, eliminandoId]);
 
+  const abrirRevisarSobrante = useCallback((codigo) => {
+    setSobranteModal(codigo);
+    setSobranteEditId(null);
+    setSobranteCantidad('');
+    setErrorSobrante('');
+  }, []);
+
+  const cerrarRevisarSobrante = useCallback(() => {
+    setSobranteModal(null);
+    setSobranteEditId(null);
+    setSobranteCantidad('');
+    setErrorSobrante('');
+  }, []);
+
+  const guardarSobrante = useCallback(async () => {
+    if (!inventario?.id || !sobranteModal) return;
+    const cant = Number(sobranteCantidad);
+    if (!Number.isInteger(cant) || cant <= 0) { setErrorSobrante('Ingresa una cantidad válida.'); return; }
+    setGuardandoSobrante(true);
+    setErrorSobrante('');
+    try {
+      await api('/api/escaneos/sobrantes', {
+        method: 'POST',
+        body: JSON.stringify({ inventarioId: inventario.id, codigoBarras: sobranteModal, cantidad: cant, id: sobranteEditId || undefined }),
+      });
+      await load();
+      cerrarRevisarSobrante();
+    } catch (e) { setErrorSobrante(e.message); }
+    finally { setGuardandoSobrante(false); }
+  }, [inventario?.id, sobranteModal, sobranteCantidad, sobranteEditId, load, cerrarRevisarSobrante]);
+
+  const retirarSobrante = useCallback(async (id) => {
+    if (!window.confirm('¿Retirar esta confirmación de sobrante?')) return;
+    try {
+      await api(`/api/escaneos/sobrantes/${id}`, { method: 'DELETE' });
+      await load();
+      if (sobranteEditId === id) { setSobranteEditId(null); setSobranteCantidad(''); }
+    } catch (e) { setErrorSobrante(e.message); }
+  }, [load, sobranteEditId]);
+
   const manejaTallas = useMemo(() => (data?.productos || []).some((p) => p.detalle1 || p.detalle2), [data]);
   const visibles = useMemo(() => {
     const texto = q.trim().toLowerCase();
@@ -264,12 +326,12 @@ function Comparativo({ local }) {
           </thead><tbody>
             {vista==='BARRAS' ? filas.map((p) => <tr key={p.codigoBarras} data-testid="fila-producto">
               <td className="mono">{p.codigoBarras}</td>
-              <td><b>{p.item || '—'}</b><span className="table-sub">{p.descripcion || 'Sin descripción'}{p.estilo ? ` · ${p.estilo}` : ''}{p.referencia ? ` · REF: ${p.referencia}` : ''}</span></td>
+              <td><b>{p.item || '—'}</b><span className="table-sub">{p.descripcion || 'Sin descripción'}{p.estilo ? ` · ${p.estilo}` : ''}{p.referencia ? ` · REF: ${p.referencia}` : ''}{sobrantesMap[p.codigoBarras] ? ` · Confirmados: ${sobrantesMap[p.codigoBarras].total}` : ''}</span></td>
               <td className="num">{p.existencia.toLocaleString('es-CO')}</td>
               <td className="num">{p.contado.toLocaleString('es-CO')}</td>
               <td className={`num ${p.diferencia < 0 ? 'dif-neg' : p.diferencia > 0 ? 'dif-pos' : ''}`}>{p.diferencia > 0 ? `+${p.diferencia.toLocaleString('es-CO')}` : p.diferencia.toLocaleString('es-CO')}</td>
               <td><span className={`estado-badge ${(p.estado || '').toLowerCase().replace(' ', '-')}`}>{p.estado}</span></td>
-              <td>{p.esDesconocido || p.identificado ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras)}>{p.identificado ? 'Editar' : 'Identificar'}</button> : null} <button type="button" className="btn ghost small-btn" onClick={() => verLecturas(p.codigoBarras)}>Ver lecturas</button></td>
+              <td>{p.esDesconocido || p.identificado ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras)}>{p.identificado ? 'Editar' : 'Identificar'}</button> : null} <button type="button" className="btn ghost small-btn" onClick={() => verLecturas(p.codigoBarras)}>Ver lecturas</button> {Math.max((Number(p.contado) || 0) - (Number(p.existencia) || 0), 0) > 0 || (sobrantesMap[p.codigoBarras]?.total || 0) > 0 ? <button type="button" className="btn ghost small-btn" onClick={() => abrirRevisarSobrante(p.codigoBarras)}>Revisar sobrante</button> : null}</td>
             </tr>) : filas.map((p) => <Fragment key={p.referencia}>
               <tr data-testid="fila-referencia" style={{ cursor: 'pointer' }} onClick={() => setRefAbierta(refAbierta === p.referencia ? null : p.referencia)}>
               <td><b>{p.referencia || 'SIN REFERENCIA'}</b><span className="table-sub">{p.estilo ? `${p.estilo} · ` : ''}{p.productos} código(s) · {refAbierta === p.referencia ? 'Ocultar detalle' : 'Ver tallas y códigos'}</span></td>
@@ -283,7 +345,7 @@ function Comparativo({ local }) {
               <td>{p.esDesconocido ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras || p.referencia)}>{p.identificado ? 'Editar' : 'Identificar'}</button> : (p.identificado ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras || p.referencia)}>Editar</button> : null)} <button type="button" className="btn ghost small-btn" onClick={() => verLecturas(p.codigoBarras || p.referencia)}>Ver lecturas</button></td>
               </tr>
               {refAbierta === p.referencia && <tr><td colSpan={9} style={{ background: '#fafbfc', padding: '12px 14px' }}>
-                <ReferenciaCodigos productos={productos} referencia={p.referencia} manejaTallas={manejaTallas} onVerLecturas={verLecturas} onIdentificar={p.esDesconocido ? abrirIdentificar : null} />
+                <ReferenciaCodigos productos={productos} referencia={p.referencia} manejaTallas={manejaTallas} onVerLecturas={verLecturas} onIdentificar={p.esDesconocido ? abrirIdentificar : null} onRevisarSobrante={abrirRevisarSobrante} sobrantesMap={sobrantesMap} />
                 {(data?.zonasPorReferencia?.[p.referencia || 'SIN REFERENCIA'] || []).length > 0 && (
                   <div style={{ marginTop: 12 }}>
                     <div className="card-heading" style={{ marginBottom: 6 }}><div><h4 style={{ margin: 0 }}>Zonas donde se escaneó esta referencia</h4><p className="muted small">Cada botón abre el Control de zonas con esa zona seleccionada para ver sus lecturas.</p></div></div>
@@ -402,6 +464,59 @@ function Comparativo({ local }) {
           {guardandoIdent ? <span className="spinner" /> : 'Guardar identificación'}
         </button>
       </div>
+    </Modal>
+  )}
+
+  {sobranteModal && (
+    <Modal title={`Revisar sobrante · ${sobranteModal}`} subtitle="Confirma fisicamente las unidades sobrantes verdaderas." onClose={cerrarRevisarSobrante}>
+      {errorSobrante && <Notice type="error" message={errorSobrante} onClose={() => setErrorSobrante('')} />}
+      {(() => {
+        const prod = (productos || []).find((p) => p.codigoBarras === sobranteModal);
+        const contado = Number(prod?.contado) || 0;
+        const existencia = Number(prod?.existencia) || 0;
+        const disponibles = Math.max(contado - existencia, 0);
+        const registros = sobrantesMap[sobranteModal]?.registros || [];
+        const confirmados = (sobrantesMap[sobranteModal]?.total) || 0;
+        const pendientes = Math.max(disponibles - confirmados, 0);
+        const exceso = Math.max(confirmados - disponibles, 0);
+        return (
+          <>
+            <div className="muted small" style={{ marginBottom: 8 }}>
+              Código: <b className="mono">{sobranteModal}</b> · Referencia: {prod?.referencia || '—'} · Maestra: {existencia} · Contado: {contado} · Disponible: {disponibles} · Confirmados: {confirmados} · Pendientes: {pendientes}
+              {exceso > 0 && <span style={{ color: '#b91c1c', marginLeft: 8 }}>⚠ Exceso: {exceso}</span>}
+            </div>
+            {registros.length > 0 && (
+              <div className="table-wrap" style={{ marginBottom: 12 }}>
+                <table>
+                  <thead><tr><th>Confirmados</th><th>Usuario</th><th></th></tr></thead>
+                  <tbody>
+                    {registros.map((c) => (
+                      <tr key={c.id}>
+                        <td><b>{c.cantidad}</b></td>
+                        <td>{c.usuario?.nombre || '—'}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          <button type="button" className="btn ghost small-btn" onClick={() => { setSobranteEditId(c.id); setSobranteCantidad(String(c.cantidad)); }}>Editar</button>
+                          <button type="button" className="btn ghost small-btn" onClick={() => retirarSobrante(c.id)} style={{ marginLeft: 4 }}>Retirar</button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span className="muted small">Cantidad a confirmar</span>
+                <input type="number" min={1} max={disponibles} value={sobranteCantidad} onChange={(e) => setSobranteCantidad(e.target.value)} />
+              </label>
+              <button type="button" className="btn primary" disabled={guardandoSobrante || !sobranteCantidad || Number(sobranteCantidad) <= 0 || Number(sobranteCantidad) > disponibles} onClick={guardarSobrante}>
+                {guardandoSobrante ? <span className="spinner" /> : (sobranteEditId ? 'Guardar cambios' : 'Confirmar sobrante')}
+              </button>
+              {sobranteEditId && <button type="button" className="btn ghost" onClick={() => { setSobranteEditId(null); setSobranteCantidad(''); }}>Cancelar edición</button>}
+            </div>
+          </>
+        );
+      })()}
     </Modal>
   )}
 

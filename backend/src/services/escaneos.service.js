@@ -981,3 +981,108 @@ export async function resumenMio(usuario, localIdParam) {
     zonas,
   };
 }
+
+// === Confirmacion de sobrantes verdaderos (version demo) ===
+export async function sobrantesPorInventario(inventarioId) {
+  const invId = Number(inventarioId);
+  if (!Number.isInteger(invId) || invId <= 0) return [];
+  return prisma.clasificacionCodigo.findMany({
+    where: { inventarioId: invId, clasificacion: "SOBRANTE_PROPIO" },
+    include: { usuario: { select: { id: true, nombre: true, color: true } } },
+    orderBy: [{ codigoBarras: "asc" }, { creadoEn: "asc" }],
+  });
+}
+
+export async function guardarSobranteConfirmado(usuario, inventarioId, codigoBarras, cantidad, editId = null) {
+  const invId = Number(inventarioId);
+  const code = String(codigoBarras || "").trim();
+  const cant = Number(cantidad);
+  if (usuario?.rol !== "ADMINISTRADORA") throw errorConEstado("Sin permisos.", 403);
+  if (!Number.isInteger(invId) || invId <= 0) throw errorConEstado("inventarioId invalido.", 400);
+  if (!code) throw errorConEstado("codigoBarras es obligatorio.", 400);
+  if (!Number.isInteger(cant) || cant <= 0) throw errorConEstado("Cantidad invalida.", 400);
+
+  let saved;
+  let localId;
+  await prisma.$transaction(async (tx) => {
+    const inv = await tx.inventario.findUnique({ where: { id: invId }, select: { id: true, estado: true, localId: true } });
+    if (!inv) throw errorConEstado("Inventario no encontrado.", 404);
+    if (inv.estado !== "ACTIVO") throw errorConEstado("No se puede confirmar en un inventario finalizado.", 409);
+    localId = inv.localId;
+
+    const ip = await tx.inventarioProducto.findFirst({
+      where: { inventarioId: invId, producto: { codigoBarras: code } },
+      select: { id: true, existenciaInicial: true },
+    });
+    const lecturasOk = await tx.escaneo.count({
+      where: { inventarioId: invId, inventarioProducto: { producto: { codigoBarras: code } } },
+    });
+    const lecturasNov = await tx.escaneoNovedad.count({ where: { inventarioId: invId, codigoLeido: code } });
+    const totalLecturas = lecturasOk + lecturasNov;
+    if (totalLecturas === 0) throw errorConEstado("El codigo no tiene lecturas registradas.", 400);
+
+    // Un N/A debe estar identificado antes de confirmarse como sobrante verdadero.
+    if (!ip) {
+      const ident = await tx.identificacionCodigo.findUnique({
+        where: { inventarioId_codigoBarras: { inventarioId: invId, codigoBarras: code } },
+      });
+      if (!ident) throw errorConEstado("El codigo N/A debe identificarse antes de confirmar sobrantes.", 400);
+    }
+
+    const existencia = ip ? (Number(ip.existenciaInicial) || 0) : 0;
+    const disponibles = Math.max(totalLecturas - existencia, 0);
+    if (disponibles <= 0) throw errorConEstado("No hay unidades disponibles para confirmar.", 400);
+
+    const existentes = await tx.clasificacionCodigo.findMany({
+      where: { inventarioId: invId, codigoBarras: code, clasificacion: "SOBRANTE_PROPIO", ...(editId ? { NOT: { id: Number(editId) } } : {}) },
+      select: { cantidad: true },
+    });
+    const yaConfirmado = existentes.reduce((s, c) => s + (c.cantidad || 0), 0);
+    if (yaConfirmado + cant > disponibles) throw errorConEstado("La cantidad supera las unidades disponibles.", 400);
+
+    if (editId) {
+      const idNum = Number(editId);
+      const row = await tx.clasificacionCodigo.findUnique({ where: { id: idNum } });
+      if (!row || row.inventarioId !== invId || row.codigoBarras !== code) throw errorConEstado("Confirmacion no encontrada.", 404);
+      saved = await tx.clasificacionCodigo.update({
+        where: { id: idNum },
+        data: { cantidad: cant, usuarioId: usuario.id },
+        include: { usuario: { select: { id: true, nombre: true, color: true } } },
+      });
+    } else {
+      saved = await tx.clasificacionCodigo.create({
+        data: { inventarioId: invId, codigoBarras: code, clasificacion: "SOBRANTE_PROPIO", cantidad: cant, usuarioId: usuario.id },
+        include: { usuario: { select: { id: true, nombre: true, color: true } } },
+      });
+    }
+  });
+
+  emitirLocal(localId, {
+    type: "sobrante_confirmado",
+    tipo: "sobrante_confirmado",
+    localId,
+    inventarioId: invId,
+    codigoBarras: code,
+  });
+  return saved;
+}
+
+export async function eliminarSobranteConfirmado(usuario, id) {
+  const idNum = Number(id);
+  if (!Number.isInteger(idNum) || idNum <= 0) throw errorConEstado("Id invalido.", 400);
+  if (usuario?.rol !== "ADMINISTRADORA") throw errorConEstado("Sin permisos.", 403);
+  const row = await prisma.clasificacionCodigo.findUnique({ where: { id: idNum } });
+  if (!row) throw errorConEstado("Confirmacion no encontrada.", 404);
+  const inv = await prisma.inventario.findUnique({ where: { id: row.inventarioId }, select: { estado: true, localId: true } });
+  if (!inv || inv.estado !== "ACTIVO") throw errorConEstado("No se puede modificar un inventario finalizado.", 409);
+  await prisma.clasificacionCodigo.delete({ where: { id: idNum } });
+  emitirLocal(inv.localId, {
+    type: "sobrante_confirmado",
+    tipo: "sobrante_confirmado",
+    localId: inv.localId,
+    inventarioId: row.inventarioId,
+    codigoBarras: row.codigoBarras,
+  });
+  return { ok: true };
+}
+
