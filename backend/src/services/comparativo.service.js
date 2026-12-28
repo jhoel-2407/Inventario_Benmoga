@@ -227,7 +227,7 @@ export async function comparativoPorReferencia(inventarioId) {
                                 FROM InventarioProducto ip2
                                 JOIN Producto p2 ON p2.id = ip2.productoId
                                 WHERE ip2.inventarioId = ${inventarioId})
-    GROUP BY referencia
+    GROUP BY COALESCE(NULLIF(ic.referencia, ''), n.codigoLeido)
     ORDER BY referencia ASC
   `;
   return [...conocidos, ...desconocidos];

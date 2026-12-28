@@ -78,6 +78,16 @@ function Comparativo({ local }) {
   const [guardandoIdent, setGuardandoIdent] = useState(false);
   const [errorIdent, setErrorIdent] = useState('');
 
+  const codigoNaDeReferencia = useCallback((row) => {
+    const ref = String(row?.referencia || '').trim();
+    if (!ref) return null;
+    const na = (productos || []).find((x) =>
+      x.esDesconocido && !x.identificado &&
+      (x.codigoBarras === ref || String(x.referencia || '').trim() === ref || String(x.identificacion?.referencia || '').trim() === ref)
+    );
+    return na?.codigoBarras || null;
+  }, [productos]);
+
   const abrirIdentificar = useCallback((codigo) => {
     setIdentModal(codigo);
     setErrorIdent('');
@@ -343,7 +353,14 @@ function Comparativo({ local }) {
               <td className="num">{(p.faltantes || 0).toLocaleString('es-CO')}</td>
               <td className="num">{(p.sobrantes || 0).toLocaleString('es-CO')}</td>
               <td><span className={`estado-badge ${(p.estado || '').toLowerCase().replace(' ', '-')}`}>{p.estado}</span></td>
-              <td>{p.esDesconocido || p.identificado ? <button type="button" className="btn ghost small-btn" onClick={() => p.codigoBarras && abrirIdentificar(p.codigoBarras)}>{p.identificado ? 'Editar' : 'Identificar'}</button> : null} <button type="button" className="btn ghost small-btn" onClick={() => p.codigoBarras && verLecturas(p.codigoBarras)}>Ver lecturas</button></td>
+              <td>{(() => {
+                const codigoNa = codigoNaDeReferencia(p);
+                const codigoLecturas = p.codigoBarras || codigoNa;
+                return <>
+                  {codigoNa && <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(codigoNa)}>Identificar</button>}
+                  {codigoLecturas && <button type="button" className="btn ghost small-btn" onClick={() => verLecturas(codigoLecturas)} style={{ marginLeft: codigoNa ? 4 : 0 }}>Ver lecturas</button>}
+                </>;
+              })()}</td>
               </tr>
               {refAbierta === p.referencia && <tr><td colSpan={9} style={{ background: '#fafbfc', padding: '12px 14px' }}>
                 <ReferenciaCodigos productos={productos} referencia={p.referencia} manejaTallas={manejaTallas} onVerLecturas={verLecturas} onIdentificar={abrirIdentificar} onRevisarSobrante={abrirRevisarSobrante} sobrantesMap={sobrantesMap} />
