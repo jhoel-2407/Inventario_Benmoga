@@ -872,18 +872,26 @@ export async function listarNovedades(inventarioId, zonaId = null, usuarioId = n
 // lectura (empleado autenticado) puede eliminarla y solo si pertenece al
 // inventario ACTIVO del local (los inventarios finalizados quedan protegidos).
 // No hay soft delete ni restauración: la baja es definitiva en la BD.
-export async function eliminarEscaneo(usuario, id) {
+export async function eliminarEscaneo(usuario, id, tipo) {
   const idNum = Number(id);
   if (!Number.isInteger(idNum) || idNum <= 0) throw errorConEstado("Id de lectura invalido.", 400);
+  const tipoLectura = String(tipo || "").trim().toLowerCase();
+  if (tipoLectura !== "escaneo" && tipoLectura !== "novedad") {
+    throw errorConEstado("tipo de lectura es obligatorio (escaneo o novedad).", 400);
+  }
 
-  const esc = await prisma.escaneo.findUnique({
-    where: { id: idNum },
-    include: { zona: { select: { id: true, numero: true, nombre: true, localId: true } } },
-  });
-  const novedad = esc ? null : await prisma.escaneoNovedad.findUnique({
-    where: { id: idNum },
-    include: { zona: { select: { id: true, numero: true, nombre: true, localId: true } } },
-  });
+  const esc = tipoLectura === "escaneo"
+    ? await prisma.escaneo.findUnique({
+        where: { id: idNum },
+        include: { zona: { select: { id: true, numero: true, nombre: true, localId: true } } },
+      })
+    : null;
+  const novedad = tipoLectura === "novedad"
+    ? await prisma.escaneoNovedad.findUnique({
+        where: { id: idNum },
+        include: { zona: { select: { id: true, numero: true, nombre: true, localId: true } } },
+      })
+    : null;
   const target = esc || novedad;
   if (!target) throw errorConEstado("Lectura no encontrada.", 404);
   const esAdmin = usuario?.rol === "ADMINISTRADORA";

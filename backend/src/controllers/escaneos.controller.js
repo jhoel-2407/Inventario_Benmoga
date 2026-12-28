@@ -151,9 +151,10 @@ export async function eliminarIdentificacionCtrl(req, res, next) {
 export async function eliminar(req, res, next) {
   try {
     const id = Number(req.params.id);
+    const tipo = req.query?.tipo || req.body?.tipo;
     if (!Number.isInteger(id) || id <= 0)
       return res.status(400).json({ error: "Id de lectura invalido." });
-    const data = await eliminarEscaneo(req.usuario, BigInt(id));
+    const data = await eliminarEscaneo(req.usuario, id, tipo);
     res.json(data);
   } catch (error) { next(error); }
 }

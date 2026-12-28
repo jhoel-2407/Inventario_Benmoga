@@ -240,7 +240,7 @@ export function resumirComparativoPorReferencia(filasRef, productosPorCodigo = [
   const porRef = new Map();
   for (const p of productosPorCodigo || []) {
     const ref = p.esDesconocido
-      ? (p.codigoBarras || 'SIN REFERENCIA')
+      ? ((p.identificacion?.referencia || p.referencia || '').trim() || (p.codigoBarras || 'SIN REFERENCIA'))
       : ((p.referencia || p.item || p.estilo || 'SIN REFERENCIA').trim() || 'SIN REFERENCIA');
     const cur = porRef.get(ref) || { faltantes: 0, sobrantes: 0, codigosConDiferencia: 0, codigosFaltantes: 0, codigosSobrantes: 0, codigosOk: 0, totalCodigos: 0, esDesconocido: !!p.esDesconocido, identificado: !!p.identificado };
     const falt = Math.max((Number(p.existencia) || 0) - (Number(p.contado) || 0), 0);
@@ -255,9 +255,26 @@ export function resumirComparativoPorReferencia(filasRef, productosPorCodigo = [
     porRef.set(ref, cur);
   }
 
+  // Consolidar filas de referencia duplicadas (códigos originales + N/A identificados
+  // con la misma referencia) en una única fila por referencia.
+  const filasConsolidadas = new Map();
+  for (const f of filasRef || []) {
+    const clave = String(f.referencia || 'SIN REFERENCIA').trim() || 'SIN REFERENCIA';
+    const actual = filasConsolidadas.get(clave);
+    if (!actual) {
+      filasConsolidadas.set(clave, { ...f, referencia: clave, productos: Number(f.productos) || 0, existenciaInicial: Number(f.existenciaInicial) || 0, contado: Number(f.contado) || 0 });
+    } else {
+      actual.productos += Number(f.productos) || 0;
+      actual.existenciaInicial += Number(f.existenciaInicial) || 0;
+      actual.contado += Number(f.contado) || 0;
+      if (!actual.descripcion && f.descripcion) actual.descripcion = f.descripcion;
+      if (!actual.estilo && f.estilo) actual.estilo = f.estilo;
+    }
+  }
+
   let unidadesMaestro = 0, unidadesContadas = 0, faltantes = 0, sobrantes = 0, sinConteo = 0, ok = 0, conConteo = 0, mixtas = 0, sinIdentificar = 0;
 
-  const productosPorReferencia = filasRef.map((f) => {
+  const productosPorReferencia = Array.from(filasConsolidadas.values()).map((f) => {
     const existencia = Number(f.existenciaInicial) || 0;
     const contado = Number(f.contado) || 0;
     const diferencia = contado - existencia;
@@ -347,18 +364,19 @@ export async function conteoReferenciaPorZona(inventarioId) {
     ORDER BY z.numero ASC
   `;
   const desconocidos = await prisma.$queryRaw`
-    SELECT n.codigoLeido AS ref,
+    SELECT COALESCE(NULLIF(ic.referencia, ''), n.codigoLeido) AS ref,
            z.id     AS zonaId,
            z.numero AS zonaNumero,
            CAST(COUNT(*) AS SIGNED) AS contado
     FROM EscaneoNovedad n
     JOIN Zona z ON z.id = n.zonaId
+    LEFT JOIN IdentificacionCodigo ic ON ic.codigoBarras = n.codigoLeido AND ic.inventarioId = n.inventarioId
     WHERE n.inventarioId = ${inventarioId}
       AND n.codigoLeido NOT IN (SELECT p2.codigoBarras
                                 FROM InventarioProducto ip2
                                 JOIN Producto p2 ON p2.id = ip2.productoId
                                 WHERE ip2.inventarioId = ${inventarioId})
-    GROUP BY n.codigoLeido, z.id, z.numero
+    GROUP BY ref, z.id, z.numero
     ORDER BY z.numero ASC
   `;
   return [...conocidos, ...desconocidos];
@@ -390,22 +408,23 @@ export async function detalleReferenciaPorZona(inventarioId) {
     ORDER BY ref ASC, z.numero ASC
   `;
   const desconocidos = await prisma.$queryRaw`
-    SELECT n.codigoLeido AS ref,
-           COALESCE(MAX(p.descripcion), '') AS descripcion,
-           COALESCE(MAX(p.estilo), '') AS estilo,
+    SELECT COALESCE(NULLIF(ic.referencia, ''), n.codigoLeido) AS ref,
+           COALESCE(MAX(ic.descripcion), MAX(p.descripcion), '') AS descripcion,
+           COALESCE(MAX(ic.estilo), MAX(p.estilo), '') AS estilo,
            z.id AS zonaId,
            z.numero AS zonaNumero,
            z.nombre AS zonaNombre,
            CAST(COUNT(*) AS SIGNED) AS contado
     FROM EscaneoNovedad n
     JOIN Zona z ON z.id = n.zonaId
+    LEFT JOIN IdentificacionCodigo ic ON ic.codigoBarras = n.codigoLeido AND ic.inventarioId = n.inventarioId
     LEFT JOIN Producto p ON p.codigoBarras = n.codigoLeido
     WHERE n.inventarioId = ${inventarioId}
       AND n.codigoLeido NOT IN (SELECT p2.codigoBarras
                                 FROM InventarioProducto ip2
                                 JOIN Producto p2 ON p2.id = ip2.productoId
                                 WHERE ip2.inventarioId = ${inventarioId})
-    GROUP BY n.codigoLeido, z.id, z.numero, z.nombre, p.descripcion, p.estilo
+    GROUP BY ref, z.id, z.numero, z.nombre
     ORDER BY n.codigoLeido ASC, z.numero ASC
   `;
   return [...conocidos, ...desconocidos];

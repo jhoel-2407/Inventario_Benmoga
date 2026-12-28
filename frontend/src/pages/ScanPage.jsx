@@ -80,7 +80,8 @@ const inputRef=useRef(null); const enviandoRef=useRef(false);
     const ok = window.confirm(`¿Eliminar definitivamente esta lectura?\n\nCódigo: ${item.codigoBarras}\nReferencia: ${item.referencia || item.item || ''}\nDescripción: ${item.descripcion || ''}\nFecha: ${item.leidoEn ? new Date(item.leidoEn).toLocaleString('es-CO') : ''}`);
     if(!ok) return;
     try{
-      const d = await api(`/api/escaneos/${item.id}`,{method:'DELETE'});
+      const tipo = item.tipo || (item.esNovedad ? 'novedad' : 'escaneo');
+      const d = await api(`/api/escaneos/${item.id}?tipo=${tipo}`,{method:'DELETE'});
       setMessage(d.mensaje || 'Lectura eliminada definitivamente.');
       await Promise.all([load(), loadList()]);
     } catch(e) { setError(e.message); }

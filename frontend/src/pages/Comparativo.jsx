@@ -185,7 +185,8 @@ function Comparativo({ local }) {
     if (!window.confirm(`¿Eliminar definitivamente esta lectura?\\n\\nCódigo: ${item.codigoBarras}\\nEmpleado: ${item.usuarioNombre || ''}\\nZona: ${item.zonaNombre || ''}\\nFecha: ${item.leidoEn ? new Date(item.leidoEn).toLocaleString('es-CO') : ''}`)) return;
     setEliminandoId(item.id);
     try {
-      await api(`/api/escaneos/${item.id}`, { method: 'DELETE' });
+      const tipo = item.tipo || (item.esNovedad ? 'novedad' : 'escaneo');
+      await api(`/api/escaneos/${item.id}?tipo=${tipo}`, { method: 'DELETE' });
       await cargarLecturasCodigo(lecturasModal, paginaLecturas);
       await load();
     } catch (e) { setErrorLecturas(e.message); }
