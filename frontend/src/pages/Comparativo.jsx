@@ -244,8 +244,8 @@ function Comparativo({ local }) {
     else if (filtro === 'FALTANTE') arr = arr.filter((p) => p.estado === 'FALTANTE' || p.estado === 'DIFERENCIAS MIXTAS');
   else if (filtro === 'SOBRANTE') arr = arr.filter((p) => p.estado === 'SOBRANTE' || p.estado === 'DIFERENCIAS MIXTAS');
   else if (filtro === 'DIFERENCIAS MIXTAS') arr = arr.filter((p) => p.estado === 'DIFERENCIAS MIXTAS');
-  else if (filtro === 'SIN IDENTIFICAR') arr = arr.filter((p) => p.esDesconocido && !p.identificado);
-  else if (filtro === 'IDENTIFICADO') arr = arr.filter((p) => p.identificado);
+  else if (filtro === 'SIN IDENTIFICAR') arr = arr.filter((p) => (p.esDesconocido && !p.identificado) || p.tieneSinIdentificar);
+  else if (filtro === 'IDENTIFICADO') arr = arr.filter((p) => p.identificado || p.tieneIdentificado);
   else arr = arr.filter((p) => p.estado === filtro);
     if (texto) {
       arr = arr.filter((p) => {
@@ -282,8 +282,8 @@ function Comparativo({ local }) {
     { k: 'FALTANTE', label: 'Con faltantes', n: (resVista?.faltantes || 0) + (resVista?.mixtas || 0), cls: 'red' },
     { k: 'SOBRANTE', label: 'Con sobrantes', n: (resVista?.sobrantes || 0) + (resVista?.mixtas || 0), cls: 'amber' },
     { k: 'DIFERENCIAS MIXTAS', label: 'Mixtas', n: resVista?.mixtas || 0, cls: 'amber' },
-    { k: 'SIN IDENTIFICAR', label: 'Sin identificar', n: (vista === 'REFERENCIA' ? productosPorRef : productos).filter((p) => p.esDesconocido && !p.identificado).length, cls: 'gray' },
-    { k: 'IDENTIFICADO', label: 'Identificados', n: (vista === 'REFERENCIA' ? productosPorRef : productos).filter((p) => p.identificado).length, cls: 'green' },
+    { k: 'SIN IDENTIFICAR', label: 'Sin identificar', n: (vista === 'REFERENCIA' ? productosPorRef : productos).filter((p) => (p.esDesconocido && !p.identificado) || p.tieneSinIdentificar).length, cls: 'gray' },
+    { k: 'IDENTIFICADO', label: 'Identificados', n: (vista === 'REFERENCIA' ? productosPorRef : productos).filter((p) => p.identificado || p.tieneIdentificado).length, cls: 'green' },
     { k: 'OK', label: 'Exactos', n: exactosEscaneados, cls: 'green' },
     { k: 'SIN CONTEO', label: 'Sin conteo', n: resVista?.sinConteo || 0, cls: 'gray' },
     { k: 'SIN STOCK', label: 'Sin stock (0 en maestra)', n: sinStockCount, cls: 'gray' },
@@ -343,10 +343,10 @@ function Comparativo({ local }) {
               <td className="num">{(p.faltantes || 0).toLocaleString('es-CO')}</td>
               <td className="num">{(p.sobrantes || 0).toLocaleString('es-CO')}</td>
               <td><span className={`estado-badge ${(p.estado || '').toLowerCase().replace(' ', '-')}`}>{p.estado}</span></td>
-              <td>{p.esDesconocido ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras || p.referencia)}>{p.identificado ? 'Editar' : 'Identificar'}</button> : (p.identificado ? <button type="button" className="btn ghost small-btn" onClick={() => abrirIdentificar(p.codigoBarras || p.referencia)}>Editar</button> : null)} <button type="button" className="btn ghost small-btn" onClick={() => verLecturas(p.codigoBarras || p.referencia)}>Ver lecturas</button></td>
+              <td>{p.esDesconocido || p.identificado ? <button type="button" className="btn ghost small-btn" onClick={() => p.codigoBarras && abrirIdentificar(p.codigoBarras)}>{p.identificado ? 'Editar' : 'Identificar'}</button> : null} <button type="button" className="btn ghost small-btn" onClick={() => p.codigoBarras && verLecturas(p.codigoBarras)}>Ver lecturas</button></td>
               </tr>
               {refAbierta === p.referencia && <tr><td colSpan={9} style={{ background: '#fafbfc', padding: '12px 14px' }}>
-                <ReferenciaCodigos productos={productos} referencia={p.referencia} manejaTallas={manejaTallas} onVerLecturas={verLecturas} onIdentificar={p.esDesconocido ? abrirIdentificar : null} onRevisarSobrante={abrirRevisarSobrante} sobrantesMap={sobrantesMap} />
+                <ReferenciaCodigos productos={productos} referencia={p.referencia} manejaTallas={manejaTallas} onVerLecturas={verLecturas} onIdentificar={abrirIdentificar} onRevisarSobrante={abrirRevisarSobrante} sobrantesMap={sobrantesMap} />
                 {(data?.zonasPorReferencia?.[p.referencia || 'SIN REFERENCIA'] || []).length > 0 && (
                   <div style={{ marginTop: 12 }}>
                     <div className="card-heading" style={{ marginBottom: 6 }}><div><h4 style={{ margin: 0 }}>Zonas donde se escaneó esta referencia</h4><p className="muted small">Cada botón abre el Control de zonas con esa zona seleccionada para ver sus lecturas.</p></div></div>

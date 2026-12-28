@@ -214,9 +214,9 @@ export async function comparativoPorReferencia(inventarioId) {
   // Códigos desconocidos: cada uno es su propia "referencia" (clave = código).
   const desconocidos = await prisma.$queryRaw`
     SELECT COALESCE(NULLIF(ic.referencia, ''), n.codigoLeido) AS referencia,
-           COALESCE(ic.descripcion, p.descripcion, '') AS descripcion,
-           COALESCE(ic.estilo, p.estilo, '') AS estilo,
-           1 AS productos,
+           COALESCE(MAX(ic.descripcion), MAX(p.descripcion), '') AS descripcion,
+           COALESCE(MAX(ic.estilo), MAX(p.estilo), '') AS estilo,
+           COUNT(DISTINCT n.codigoLeido) AS productos,
            0 AS existenciaInicial,
            CAST(COUNT(*) AS SIGNED) AS contado
     FROM EscaneoNovedad n
@@ -227,7 +227,7 @@ export async function comparativoPorReferencia(inventarioId) {
                                 FROM InventarioProducto ip2
                                 JOIN Producto p2 ON p2.id = ip2.productoId
                                 WHERE ip2.inventarioId = ${inventarioId})
-    GROUP BY COALESCE(NULLIF(ic.referencia, ''), n.codigoLeido), ic.descripcion, p.descripcion, ic.estilo, p.estilo
+    GROUP BY referencia
     ORDER BY referencia ASC
   `;
   return [...conocidos, ...desconocidos];
@@ -242,7 +242,11 @@ export function resumirComparativoPorReferencia(filasRef, productosPorCodigo = [
     const ref = p.esDesconocido
       ? ((p.identificacion?.referencia || p.referencia || '').trim() || (p.codigoBarras || 'SIN REFERENCIA'))
       : ((p.referencia || p.item || p.estilo || 'SIN REFERENCIA').trim() || 'SIN REFERENCIA');
-    const cur = porRef.get(ref) || { faltantes: 0, sobrantes: 0, codigosConDiferencia: 0, codigosFaltantes: 0, codigosSobrantes: 0, codigosOk: 0, totalCodigos: 0, esDesconocido: !!p.esDesconocido, identificado: !!p.identificado };
+    const cur = porRef.get(ref) || { faltantes: 0, sobrantes: 0, codigosConDiferencia: 0, codigosFaltantes: 0, codigosSobrantes: 0, codigosOk: 0, totalCodigos: 0, tieneOriginal: false, tieneDesconocido: false, tieneIdentificado: false, tieneSinIdentificar: false };
+    cur.tieneOriginal = cur.tieneOriginal || !p.esDesconocido;
+    cur.tieneDesconocido = cur.tieneDesconocido || !!p.esDesconocido;
+    cur.tieneIdentificado = cur.tieneIdentificado || !!(p.esDesconocido && p.identificado);
+    cur.tieneSinIdentificar = cur.tieneSinIdentificar || !!(p.esDesconocido && !p.identificado);
     const falt = Math.max((Number(p.existencia) || 0) - (Number(p.contado) || 0), 0);
     const sobr = Math.max((Number(p.contado) || 0) - (Number(p.existencia) || 0), 0);
     cur.faltantes += falt;
@@ -321,8 +325,10 @@ export function resumirComparativoPorReferencia(filasRef, productosPorCodigo = [
       codigosFaltantes: info.codigosFaltantes,
       codigosSobrantes: info.codigosSobrantes,
       codigosOk: info.codigosOk,
-      esDesconocido: !!info.esDesconocido,
-      identificado: !!info.identificado,
+      esDesconocido: !!info.tieneDesconocido && !info.tieneOriginal,
+      identificado: !!info.tieneIdentificado,
+      tieneIdentificado: !!info.tieneIdentificado,
+      tieneSinIdentificar: !!info.tieneSinIdentificar,
     };
   });
 
@@ -379,7 +385,15 @@ export async function conteoReferenciaPorZona(inventarioId) {
     GROUP BY ref, z.id, z.numero
     ORDER BY z.numero ASC
   `;
-  return [...conocidos, ...desconocidos];
+  // Consolidar por (referencia, zona) sumando normales + N/A identificadas.
+  const cons = new Map();
+  for (const r of [...conocidos, ...desconocidos]) {
+    const clave = `${String(r.ref || 'SIN REFERENCIA').trim()}|${r.zonaId}`;
+    const actual = cons.get(clave);
+    if (!actual) cons.set(clave, { ...r, contado: Number(r.contado) || 0 });
+    else actual.contado += Number(r.contado) || 0;
+  }
+  return Array.from(cons.values());
 }
 
 // Versión ampliada para el Excel: incluye nombre de zona y descripción/estilo
