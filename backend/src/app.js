@@ -16,6 +16,7 @@ import inventariosRoutes from "./routes/inventarios.routes.js";
 import zonasRoutes from "./routes/zonas.routes.js";
 import escaneosRoutes from "./routes/escaneos.routes.js";
 import dashboardRoutes from "./routes/dashboard.routes.js";
+import analiticaRoutes from "./routes/analitica.routes.js";
 
 export const app = express();
 const origins = (process.env.FRONTEND_URL || "http://localhost:5173").split(",").map((x) => x.trim()).filter(Boolean);
@@ -191,6 +192,7 @@ app.use("/api/locales", rateLimitApi, localesRoutes);
 app.use("/api/zonas", rateLimitApi, zonasRoutes);
 app.use("/api/escaneos", rateLimitEscaneos, escaneosRoutes);
 app.use("/api/dashboard", rateLimitApi, dashboardRoutes);
+app.use("/api/analitica", rateLimitApi, analiticaRoutes);
 
 // Sirve la web compilada y las rutas de la SPA (React Router). Nunca intercepta /api.
 if (spaDisponible) {
