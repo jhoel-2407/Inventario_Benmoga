@@ -13,6 +13,12 @@ export async function analiticaInventarioActivo(localIdParam) {
   }
 
   const local = await prisma.local.findUnique({ where: { id: localId }, select: { id: true, nombre: true } });
+  if (!local) {
+    const error = new Error("Local no encontrado.");
+    error.status = 404;
+    throw error;
+  }
+
   const inventario = await prisma.inventario.findFirst({
     where: { estado: "ACTIVO", localId },
     orderBy: { fechaInventario: "desc" },
@@ -21,7 +27,7 @@ export async function analiticaInventarioActivo(localIdParam) {
 
   const vacio = {
     inventario: null,
-    local: local || null,
+    local,
     actualizadoEn: new Date().toISOString(),
     indicadores: {
       unidadesMaestra: 0,
@@ -48,6 +54,11 @@ export async function analiticaInventarioActivo(localIdParam) {
   for (const c of confirmaciones) {
     confirmadoPorCodigo.set(c.codigoBarras, (confirmadoPorCodigo.get(c.codigoBarras) || 0) + (Number(c.cantidad) || 0));
   }
+  // Un código confirmado puede quedarse sin lecturas si luego se eliminan sus
+  // escaneos. Se reporta como advertencia, sin borrar ni ajustar el registro.
+  const codigosConLecturas = new Set(
+    filas.filter((f) => Number(f.contado) > 0).map((f) => f.codigoBarras),
+  );
 
   let unidadesMaestra = 0, unidadesEscaneadas = 0, faltantes = 0, sobrantes = 0;
   let sumaMin = 0, sumaMax = 0;
@@ -91,8 +102,9 @@ export async function analiticaInventarioActivo(localIdParam) {
     if (confirmado > 0) {
       const disponibles = sobr;
       sobrantesConfirmados += Math.min(confirmado, disponibles);
-      if (confirmado > disponibles) {
+      if (codigosConLecturas.has(f.codigoBarras) && confirmado > disponibles) {
         advertencias.push({
+          tipo: "exceso_confirmado",
           codigoBarras: f.codigoBarras,
           confirmado,
           disponibles,
@@ -103,11 +115,17 @@ export async function analiticaInventarioActivo(localIdParam) {
     sobrantesPendientes += Math.max(sobr - confirmado, 0);
   }
 
+  for (const [codigoBarras, confirmado] of confirmadoPorCodigo) {
+    if (confirmado > 0 && !codigosConLecturas.has(codigoBarras)) {
+      advertencias.push({ tipo: "sin_lecturas", codigoBarras, confirmado });
+    }
+  }
+
   const exactitud = sumaMax > 0 ? Math.round((sumaMin / sumaMax) * 10000) / 100 : null;
 
   return {
     inventario,
-    local: local || { id: inventario.localId, nombre: "" },
+    local,
     actualizadoEn: new Date().toISOString(),
     indicadores: {
       unidadesMaestra,

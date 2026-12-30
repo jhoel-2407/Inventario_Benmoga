@@ -147,3 +147,8 @@ tbody tr.row-selected{background:#fdf0f3}
   .cz-left { position: static; }
   .cz-list { max-height: 40vh; }
 }
+
+/* Analítica: 8 indicadores en 4 columnas x 2 filas en escritorio */
+.analitica-stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 1200px) { .analitica-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 420px) { .analitica-stats-grid { grid-template-columns: 1fr; } }
