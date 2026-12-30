@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, ArrowDownToLine, CircleHelp, FileSpreadsheet, RefreshCw, Trash2 } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { AlertTriangle, ArrowDownToLine, CircleHelp, ClipboardList, FileSpreadsheet, RefreshCw, Trash2 } from 'lucide-react';
 import { api, API_URL } from '../lib/api.js';
 import Notice from '../components/Notice.jsx';
 import Modal from '../components/Modal.jsx';
@@ -18,7 +19,10 @@ const CAMPOS_MAPEO_UI = [
 ];
 
 function Inventories({ local }) {
+  const navigate = useNavigate();
+  const location = useLocation();
   const [items, setItems] = useState([]);
+  const [notice, setNotice] = useState(location.state?.cierreExitoso ? `Inventario «${location.state.cierreExitoso}» cerrado formalmente. El informe histórico y el comparativo final ya están disponibles.` : '');
   const [locals, setLocals] = useState([]);
   const [localId, setLocalId] = useState(local?.id ? String(local.id) : '');
   const [file, setFile] = useState(null);
@@ -32,7 +36,6 @@ function Inventories({ local }) {
   const [convertirKey, setConvertirKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
   const [mapeoEtapa, setMapeoEtapa] = useState(null);
   const [mapeoModo, setMapeoModo] = useState('importar');
   const [mapeo, setMapeo] = useState({});
@@ -267,7 +270,7 @@ function Inventories({ local }) {
     </Card>}
     <Card>
       <div className="card-heading"><div><h2>Historial de inventarios</h2><p className="muted">{items.length} inventarios registrados.</p></div><button className="btn secondary small-btn" onClick={load}><RefreshCw size={15}/></button></div>
-      {items.length ? <div className="table-wrap"><table><thead><tr><th>Inventario</th><th>Local</th><th>Estado</th><th>Productos</th><th>Lecturas</th><th>Fecha</th><th>Acciones</th></tr></thead><tbody>{items.map(i => <tr key={i.id} data-testid="inventario-fila"><td><b>{i.nombre}</b><span className="table-sub">{i.archivoOrigen || '—'}</span></td><td>{i.local?.nombre || '—'}</td><td><span className={`pill ${i.estado === 'ACTIVO' ? 'green' : 'gray'}`}>{i.estado}</span></td><td>{(i._count?.productos || 0).toLocaleString('es-CO')}</td><td>{(i._count?.escaneos || 0).toLocaleString('es-CO')}</td><td>{new Date(i.fechaInventario).toLocaleDateString('es-CO')}</td><td><div className="action-row">{i.estado !== 'ACTIVO' && <button className="btn secondary tiny-btn" data-testid="activar-inventario" onClick={() => activate(i.id)}>Activar</button>}<button className="btn ghost tiny-btn" data-testid="reiniciar-conteo" onClick={() => reiniciarConteo(i.id)} title="Reiniciar conteo (borra lecturas, conserva maestro)"><RefreshCw size={14}/> Reiniciar</button><button className="btn ghost tiny-btn" data-testid="reporte-inventario" onClick={() => report(i.id)}><ArrowDownToLine size={14}/> Excel</button><button className="btn ghost tiny-btn danger" data-testid="eliminar-inventario" onClick={() => pedirEliminar(i)} title="Eliminar inventario"><Trash2 size={14}/></button></div></td></tr>)}</tbody></table></div> : <Empty icon={FileSpreadsheet} title="Sin inventarios" text="Importa el primer Excel maestro para empezar."/>}
+      {items.length ? <div className="table-wrap"><table><thead><tr><th>Inventario</th><th>Local</th><th>Estado</th><th>Productos</th><th>Lecturas</th><th>Fecha</th><th>Acciones</th></tr></thead><tbody>{items.map(i => <tr key={i.id} data-testid="inventario-fila"><td><b>{i.nombre}</b><span className="table-sub">{i.archivoOrigen || '—'}</span></td><td>{i.local?.nombre || '—'}</td><td><span className={`pill ${i.estado === 'ACTIVO' ? 'green' : 'gray'}`}>{i.informeCierre ? 'CERRADO · FORMAL' : i.estado}</span></td><td>{(i._count?.productos || 0).toLocaleString('es-CO')}</td><td>{(i._count?.escaneos || 0).toLocaleString('es-CO')}</td><td>{new Date(i.fechaInventario).toLocaleDateString('es-CO')}</td><td><div className="action-row">{i.informeCierre ? <><button className="btn secondary tiny-btn" data-testid="ver-informe-cierre" onClick={() => navigate(`/cierre/informe/${i.id}`)}><ClipboardList size={14}/> Ver informe de cierre</button><button className="btn ghost tiny-btn" data-testid="descargar-comparativo-final" onClick={() => report(i.id)}><ArrowDownToLine size={14}/> Descargar comparativo final</button></> : <>{i.estado !== 'ACTIVO' && <button className="btn secondary tiny-btn" data-testid="activar-inventario" onClick={() => activate(i.id)}>Activar</button>}<button className="btn ghost tiny-btn" data-testid="reiniciar-conteo" onClick={() => reiniciarConteo(i.id)} title="Reiniciar conteo (borra lecturas, conserva maestro)"><RefreshCw size={14}/> Reiniciar</button><button className="btn ghost tiny-btn" data-testid="reporte-inventario" onClick={() => report(i.id)}><ArrowDownToLine size={14}/> Excel</button><button className="btn ghost tiny-btn danger" data-testid="eliminar-inventario" onClick={() => pedirEliminar(i)} title="Eliminar inventario"><Trash2 size={14}/></button></>}</div></td></tr>)}</tbody></table></div> : <Empty icon={FileSpreadsheet} title="Sin inventarios" text="Importa el primer Excel maestro para empezar."/>}
     </Card>
 
     {borrar && <Modal title="Eliminar inventario" subtitle={`${borrar.inv.nombre} · ${borrar.inv.local?.nombre || ''}`} onClose={() => setBorrar(null)}

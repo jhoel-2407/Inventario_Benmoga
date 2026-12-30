@@ -304,6 +304,7 @@ function Comparativo({ local }) {
       <div className="heading-actions">
         <button className="btn secondary" onClick={load}><RefreshCw size={16}/> Actualizar</button>
         <button className="btn primary" data-testid="descargar-excel" onClick={descargar} disabled={descargando || !inventario}>{descargando ? <span className="spinner"/> : <ArrowDownToLine size={16}/>} Descargar Excel</button>
+        {inventario?.estado === 'ACTIVO' && <button className="btn secondary" data-testid="preparar-cierre" onClick={() => navigate('/cierre')}><ClipboardList size={16}/> Preparar cierre</button>}
       </div>
     </div>
     {error && <Notice type="error" message={error} onClose={() => setError('')}/>}

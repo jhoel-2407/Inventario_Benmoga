@@ -8,7 +8,8 @@ import {
 import { importarInventario, normalizarArchivoExcel } from "../services/importacion.service.js";
 import { convertirStockAMaestra } from "../services/stock-converter.service.js";
 import { actualizarMaestroInventario, reiniciarEscaneosInventario } from "../services/inventarios.service.js";
-import { generarReporteCsv, generarReporteExcel } from "../services/reportes.service.js";
+import { generarReporteCsv } from "../services/reportes.service.js";
+import { generarReporteDefinitivo } from "../services/cierre.service.js";
 
 export async function listar(req, res, next) {
   try {
@@ -284,7 +285,7 @@ export async function reporteExcel(req, res, next) {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0)
       return res.status(400).json({ error: "Inventario invalido." });
-    const { nombre, buffer } = await generarReporteExcel(id);
+    const { nombre, buffer } = await generarReporteDefinitivo(id);
     res.setHeader(
       "Content-Type",
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

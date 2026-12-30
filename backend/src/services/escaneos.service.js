@@ -40,6 +40,19 @@ function errorConEstado(mensaje, status, extra = {}) {
   return error;
 }
 
+// Bloquea la fila del inventario y verifica dentro de la transacción que sigue
+// ACTIVO antes de escribir la lectura. Evita que un escaneo en vuelo se registre
+// después del cierre formal o en un inventario distinto que se active después.
+async function conInventarioActivo(inventarioId, localId, operacion) {
+  return prisma.$transaction(async (tx) => {
+    const filas = await tx.$queryRaw`
+      SELECT id FROM Inventario WHERE id = ${inventarioId} AND localId = ${localId} AND estado = 'ACTIVO' FOR UPDATE
+    `;
+    if (!filas.length) throw errorConEstado("El inventario fue cerrado. No se pueden registrar nuevas lecturas.", 409);
+    return operacion(tx);
+  });
+}
+
 export async function registrarEscaneo(usuario, codigoBarras) {
   const sesion = await prisma.sesionZona.findFirst({
     where: { usuarioId: usuario.id, estado: "ACTIVA" },
@@ -91,16 +104,18 @@ export async function registrarEscaneo(usuario, codigoBarras) {
         prisma.escaneoNovedad.count({ where: { zonaId: sesion.zonaId, inventarioId: inventario.id } }),
       ]);
       const posicion = totalEscaneosZona + totalNovedadesZona + 1;
-      const novedad = await prisma.escaneoNovedad.create({
-        data: {
-          inventarioId: inventario.id,
-          zonaId: sesion.zonaId,
-          usuarioId: usuario.id,
-          codigoLeido: codigoBarras,
-          descripcion: null,
-          posicion,
-        },
-      });
+      const novedad = await conInventarioActivo(inventario.id, sesion.zona.localId, (tx) =>
+        tx.escaneoNovedad.create({
+          data: {
+            inventarioId: inventario.id,
+            zonaId: sesion.zonaId,
+            usuarioId: usuario.id,
+            codigoLeido: codigoBarras,
+            descripcion: null,
+            posicion,
+          },
+        }),
+      );
       emitirLocal(inventario.localId, {
         type: "novedad",
         tipo: "novedad",
@@ -145,16 +160,18 @@ export async function registrarEscaneo(usuario, codigoBarras) {
       prisma.escaneoNovedad.count({ where: { zonaId: sesion.zonaId, inventarioId: inventario.id } }),
     ]);
     const posicion = totalEscaneosZona + totalNovedadesZona + 1;
-    const novedad = await prisma.escaneoNovedad.create({
-      data: {
-        inventarioId: inventario.id,
-        zonaId: sesion.zonaId,
-        usuarioId: usuario.id,
-        codigoLeido: codigoBarras,
-        descripcion: productoNovedad?.descripcion || null,
-        posicion,
-      },
-    });
+    const novedad = await conInventarioActivo(inventario.id, sesion.zona.localId, (tx) =>
+      tx.escaneoNovedad.create({
+        data: {
+          inventarioId: inventario.id,
+          zonaId: sesion.zonaId,
+          usuarioId: usuario.id,
+          codigoLeido: codigoBarras,
+          descripcion: productoNovedad?.descripcion || null,
+          posicion,
+        },
+      }),
+    );
 
     emitirLocal(inventario.localId, {
       type: "novedad",
@@ -195,20 +212,22 @@ export async function registrarEscaneo(usuario, codigoBarras) {
 
   // Cada lectura válida suma una unidad. No se rechazan lecturas consecutivas automáticamente:
   // algunas referencias pueden tener varias unidades físicas con el mismo código.
-  const escaneo = await prisma.escaneo.create({
-    data: {
-      inventarioId: inventario.id,
-      inventarioProductoId: inventarioProducto.id,
-      usuarioId: usuario.id,
-      zonaId: sesion.zonaId,
-      codigoLeido: codigoBarras,
-      cantidad: 1,
-    },
-    include: {
-      inventarioProducto: { include: { producto: true } },
-      zona: true,
-    },
-  });
+  const escaneo = await conInventarioActivo(inventario.id, sesion.zona.localId, (tx) =>
+    tx.escaneo.create({
+      data: {
+        inventarioId: inventario.id,
+        inventarioProductoId: inventarioProducto.id,
+        usuarioId: usuario.id,
+        zonaId: sesion.zonaId,
+        codigoLeido: codigoBarras,
+        cantidad: 1,
+      },
+      include: {
+        inventarioProducto: { include: { producto: true } },
+        zona: true,
+      },
+    }),
+  );
 
   // Totales para el monitoreo en vivo y para el resumen del propio empleado.
   // Se calculan dentro de MySQL (COUNT/SUM) en una sola pasada con índice, en

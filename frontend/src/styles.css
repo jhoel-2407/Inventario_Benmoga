@@ -147,3 +147,18 @@ tbody tr.row-selected{background:#fdf0f3}
   .cz-left { position: static; }
   .cz-list { max-height: 40vh; }
 }
+
+/* Etapa 6.1: cierre de inventario */
+.cierre-stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 1200px) { .cierre-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .cierre-stats-grid { grid-template-columns: 1fr; } }
+.cierre-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 16px; }
+.cierre-meta>div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cierre-meta span:first-child { font-size: .7rem; color: #8b8f99; text-transform: uppercase; letter-spacing: .06em; }
+.cierre-meta b { font-size: .84rem; overflow-wrap: anywhere; }
+.cierre-meta .pill { width: max-content; }
+.cierre-checklist { display: flex; flex-wrap: wrap; gap: 8px; }
+.cierre-filtros { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.cierre-busqueda { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.cierre-busqueda input { flex: 1; min-width: 200px; }
+.cierre-busqueda select { width: auto; min-width: 220px; }

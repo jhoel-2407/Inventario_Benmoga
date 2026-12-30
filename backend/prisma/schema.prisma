@@ -37,6 +37,7 @@ model Local {
   maestraPlantilla MaestraPlantilla?
   zonas       Zona[]
   inventarios Inventario[]
+  informesCierre InformeCierre[]
 }
 
 model MaestraPlantilla {
@@ -64,6 +65,8 @@ model Usuario {
   escaneosNovedad   EscaneoNovedad[]
   identificacionesCodigo IdentificacionCodigo[]
   clasificacionesCodigo ClasificacionCodigo[]
+  inventariosCerrados   Inventario[]          @relation("CierreInventario")
+  informesCierre        InformeCierre[]
 }
 
 model Zona {
@@ -99,6 +102,10 @@ model Inventario {
   identificacionesCodigo IdentificacionCodigo[]
   clasificacionesCodigo ClasificacionCodigo[]
   creadoPor      Usuario              @relation(fields: [creadoPorId], references: [id])
+  fechaCierre    DateTime?
+  cerradoPorId   Int?
+  cerradoPor     Usuario?             @relation("CierreInventario", fields: [cerradoPorId], references: [id])
+  informeCierre  InformeCierre?
   @@index([estado, fechaInventario])
   @@index([localId, estado])
 }
@@ -248,4 +255,20 @@ model IdentificacionCodigo {
   usuario         Usuario    @relation(fields: [identificadoPor], references: [id])
   @@unique([inventarioId, codigoBarras])
   @@index([inventarioId])
+}
+
+// Copia inmutable del informe definitivo al cerrar formalmente un inventario.
+// El JSON conserva resumen, diferencias por referencia/código, atributos,
+// N/A, confirmaciones y novedades pendientes al momento del cierre.
+model InformeCierre {
+  id            Int        @id @default(autoincrement())
+  inventarioId  Int        @unique
+  localId       Int
+  cerradoPorId  Int
+  generadoEn    DateTime   @default(now())
+  datos         Json
+  inventario    Inventario @relation(fields: [inventarioId], references: [id])
+  local         Local      @relation(fields: [localId], references: [id])
+  cerradoPor    Usuario    @relation(fields: [cerradoPorId], references: [id])
+  @@index([localId])
 }

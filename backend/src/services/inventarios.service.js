@@ -34,6 +34,9 @@ export async function listarInventarios(localId) {
     orderBy: { fechaInventario: "desc" },
     include: {
       local: { select: { id: true, nombre: true } },
+      creadoPor: { select: { id: true, nombre: true } },
+      cerradoPor: { select: { id: true, nombre: true } },
+      informeCierre: { select: { id: true, generadoEn: true } },
       _count: { select: { productos: true, escaneos: true } },
     },
   });
@@ -98,8 +101,12 @@ export async function obtenerComparativoActivo(localId) {
 export async function activarInventario(id) {
   if (!Number.isInteger(id)) throw errorConEstado("ID inválido.", 400);
 
-  const objetivo = await prisma.inventario.findUnique({ where: { id } });
+  const objetivo = await prisma.inventario.findUnique({
+    where: { id },
+    include: { informeCierre: { select: { id: true } } },
+  });
   if (!objetivo) throw errorConEstado("Inventario no encontrado.", 404);
+  if (objetivo.informeCierre) throw errorConEstado("No se puede reactivar un inventario con cierre formal.", 409);
 
   const resultado = await prisma.$transaction(async (tx) => {
     await tx.inventario.updateMany({
@@ -178,9 +185,10 @@ export async function eliminarInventario(id, confirmado) {
 
   const inventario = await prisma.inventario.findUnique({
     where: { id },
-    include: { _count: { select: { productos: true, escaneos: true } } },
+    include: { _count: { select: { productos: true, escaneos: true } }, informeCierre: { select: { id: true } } },
   });
   if (!inventario) throw errorConEstado("Inventario no encontrado.", 404);
+  if (inventario.informeCierre) throw errorConEstado("No se puede eliminar un inventario con cierre formal.", 409);
 
   const lecturas = inventario._count.escaneos;
   if (lecturas > 0 && !confirmado) {
@@ -367,8 +375,14 @@ export async function actualizarMaestroInventario({ inventarioId, archivo, mapeo
 export async function reiniciarEscaneosInventario(id) {
   if (!Number.isInteger(id)) throw errorConEstado("ID inválido.", 400);
 
-  const inventario = await prisma.inventario.findUnique({ where: { id } });
+  const inventario = await prisma.inventario.findUnique({
+    where: { id },
+    include: { informeCierre: { select: { id: true } } },
+  });
   if (!inventario) throw errorConEstado("Inventario no encontrado.", 404);
+  if (inventario.informeCierre || inventario.estado !== "ACTIVO") {
+    throw errorConEstado("No se puede reiniciar el conteo de un inventario cerrado.", 409);
+  }
 
   const [delEsc, delNov] = await prisma.$transaction([
     prisma.escaneo.deleteMany({ where: { inventarioId: id } }),
