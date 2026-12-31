@@ -32,22 +32,39 @@ const inputRef=useRef(null); const enviandoRef=useRef(false);
   }, [zoneId, summary.inventario?.id, user]);
   useEffect(()=>{ if(!zoneId || !summary.inventario?.id || !user) { setListados([]); return; } void loadList(); }, [zoneId, summary.inventario?.id, user, loadList]);
   useEffect(()=>{load();},[load]);
+  const pendientesSinInventario = pendientesOffline.filter((item) => item.inventarioId == null).length;
   const flushPendientes=useCallback(async()=>{
     if(!pendientesOffline.length) return;
     const cola=[...pendientesOffline];
     const restantes=[];
+    let avisoRechazo = '';
+    let enviados = 0;
     for(const item of cola){
+      // Las lecturas antiguas sin inventario de origen no se asumen del activo actual.
+      if(item.inventarioId == null){ restantes.push(item); continue; }
       try {
-        const d=await api('/api/escaneos',{method:'POST',body:JSON.stringify({codigoBarras:item.codigo})});
+        const d=await api('/api/escaneos',{method:'POST',body:JSON.stringify({
+          codigoBarras: item.codigo,
+          inventarioId: item.inventarioId,
+          localId: item.localId ?? null,
+          zonaId: item.zonaId ?? null,
+          sesionId: item.sesionId ?? null,
+          fechaCaptura: item.fecha || item.fechaCaptura || null,
+        })});
+        enviados++;
         setMessage(`${d.mensaje} ${d.escaneo?.producto?.descripcion||item.codigo} (pendiente enviado)`);
         if(d.resumen) setSummary(s=>({...s,unidades:d.resumen.unidades||0,productosDistintos:d.resumen.productosDistintos||0}));
       } catch(e) {
         restantes.push(item);
+        avisoRechazo = `Lectura ${item.codigo} no enviada: ${e.message}. Conservada en la cola para revisión; no se transfirió a otro inventario.`;
+        setError(avisoRechazo);
       }
     }
     guardarPendientes(restantes);
-    if(restantes.length===0) setMessage('Todos los pendientes enviados.');
-  },[pendientesOffline,load]);
+    if(avisoRechazo) setError(avisoRechazo);
+    else if(restantes.some((x) => x.inventarioId == null)) setError(`${restantes.filter((x) => x.inventarioId == null).length} lectura(s) antigua(s) sin identificador de inventario requieren revisión antes de enviarse.`);
+    else if(restantes.length===0 && enviados>0) setMessage('Todos los pendientes enviados.');
+  },[pendientesOffline]);
   useEffect(()=>{const h=()=>{if(navigator.onLine) flushPendientes();};window.addEventListener('online',h);return()=>window.removeEventListener('online',h);},[flushPendientes]);
   useEffect(()=>{if(navigator.onLine && pendientesOffline.length) flushPendientes();},[pendientesOffline.length]);
   const restoredZone = useRef(false);
@@ -68,9 +85,17 @@ const inputRef=useRef(null); const enviandoRef=useRef(false);
   async function registrar(valorRaw){const value=String(valorRaw||'').trim();if(!value)return;if(!esCodigoDeBarrasValido(value)){setError('Solo se aceptan códigos de barras numéricos. Se ignoró el QR o código no válido.');setTimeout(()=>setError(''),2500);return;}if(!zoneId){setError('Selecciona una zona antes de escanear.');return;}if(busy||enviandoRef.current)return;enviandoRef.current=true;setBusy(true);setError('');setMessage('');diagUltimaRef.current=Date.now();setSinLectura(false);try{const d=await api('/api/escaneos',{method:'POST',body:JSON.stringify({codigoBarras:value})});setMessage(`${d.mensaje} ${d.escaneo.producto?.descripcion||d.escaneo.producto?.item||value}`);setRecent(old=>[{id:d.escaneo.id,codigo:value,descripcion:d.escaneo.producto?.descripcion||'Producto registrado',zona:d.escaneo.zona,fecha:d.escaneo.leidoEn},...old].slice(0,8));setCode('');if(d.resumen)setSummary(s=>({...s,unidades:d.resumen.unidades||0,productosDistintos:d.resumen.productosDistintos||0}));void loadList();}catch(e){
   const esRed = !e?.status && /fetch|network|failed/i.test(e?.message || '');
   if (esRed) {
-    const cola = [...pendientesOffline, { codigo: value, zonaId: Number(zoneId), fecha: new Date().toISOString() }];
+    const item = {
+      codigo: value,
+      inventarioId: summary.inventario?.id ?? null,
+      localId: local?.id ?? null,
+      zonaId: Number(zoneId),
+      sesionId: null,
+      fecha: new Date().toISOString(),
+    };
+    const cola = [...pendientesOffline, item];
     guardarPendientes(cola);
-    setMessage(`Sin conexión: código ${value} guardado. Se enviará al reconectar (${cola.length} pendiente(s)).`);
+    setMessage(`Sin conexión: código ${value} guardado para el inventario ${item.inventarioId ?? 'sin identificar'}. Se enviará al reconectar si sigue activo (${cola.length} pendiente(s)).`);
     setCode('');
   } else {
     setError(e.message);
@@ -114,7 +139,7 @@ useEffect(()=>{let buffer='';let timer=null;const limpiar=()=>{buffer='';if(time
     setTimeout(()=>{const form=document.getElementById('scan-form');form?.requestSubmit();},100);
   },[esCodigoDeBarrasValido]);
   return <div className="page-stack"><div className="page-heading"><div><p className="eyebrow">CONTEO FÍSICO</p><h1>Escanear productos</h1><p className="muted">Usa la cámara del dispositivo o el lector físico conectado como teclado.</p></div><span className="live-tag"><span className="status-dot"/> CONTEO ACTIVO</span></div>{error&&<Notice type="error" message={error} onClose={()=>setError('')}/ >}{message&&<Notice message={message} onClose={()=>setMessage('')}/>}
-{pendientesOffline.length>0 && <div className="notice" style={{background:'#fff4dc',color:'#9a580c',border:'1px solid #f7e8c9'}}><span>{pendientesOffline.length} escaneo(s) pendiente(s) sin conexión. <button className="text-btn" onClick={flushPendientes}>Enviar ahora</button></span></div>}<div className="scan-layout"><div className="scan-main"><Card className="scan-card"><div className="scan-card-header"><div className="scan-symbol"><ScanLine size={26}/></div><div><h2>Área de escaneo</h2><p className="muted">Cada lectura válida registra una unidad.</p></div></div><label>Zona de trabajo<select data-testid="zona-select" value={zoneId} onChange={e=>chooseZone(e.target.value)}><option value="">Selecciona la zona donde estás contando</option>{(()=>{const pdv=zones.filter(z=>(z.tipo||'PDV')!=='BODEGA').sort((a,b)=>a.numero-b.numero);const bod=zones.filter(z=>(z.tipo||'PDV')==='BODEGA').sort((a,b)=>a.numero-b.numero);return <>{pdv.length>0&&<optgroup label="PUNTO DE VENTA (PDV)">{pdv.map(z=><option value={z.id} key={z.id}>{z.numero} · {z.nombre||`Zona ${z.numero}`}</option>)}</optgroup>}{bod.length>0&&<optgroup label="BODEGA / ALMACÉN">{bod.map(z=><option value={z.id} key={z.id}>{z.numero} · {z.nombre||`Zona ${z.numero}`}</option>)}</optgroup>}</>;})()}</select></label>{zoneId&&<div className="selected-zone" data-testid="zona-seleccionada"><CheckCircle2 size={17}/><span>Zona seleccionada: <b>{`Zona ${zones.find(z=>String(z.id)===String(zoneId))?.numero}`}</b></span><button className="text-btn" data-testid="finalizar-zona" onClick={finishZone}>Finalizar zona</button></div>}<form id="scan-form" className="scan-form" onSubmit={scan}><label htmlFor="barcode">Código de barras</label><div className="scan-input-wrap"><Barcode size={23}/><input id="barcode" data-testid="barcode-input" ref={inputRef} value={code} onChange={e=>setCode(e.target.value)} placeholder="Escanea o escribe el código" autoComplete="off" autoFocus inputMode="numeric"/><button type="submit" data-testid="registrar-escaneo" className="btn primary" disabled={busy||!code.trim()}>{busy?<span className="spinner"/>:<ScanLine size={18}/>}<span>Registrar</span></button></div><p className="muted small">Compatible con el lector Zebra TC21/TC20: apunta al código y se registra solo. También puedes escribirlo.</p></form><div className="scan-tools">{cameraDisponible===false?<span className="scan-camera-hint"><ScanLine size={16}/> Lector Zebra activo: apunta al código con el gatillo y se registra solo.</span>:<button className="btn secondary" onClick={()=>setCamera(!camera)}><ScanLine size={17}/>{camera?'Ocultar cámara':'Escanear con cámara'}</button>}<button className="btn ghost" onClick={()=>{setCode('');inputRef.current?.focus();}}>Limpiar</button></div>{camera&&<CameraScanner onCode={handleCameraCode} onClose={()=>setCamera(false)}/>}</Card><Card><div className="card-heading"><div><h2>Últimas lecturas de esta sesión</h2><p className="muted">Las lecturas se guardan inmediatamente en la base de datos.</p></div></div>{recent.length?<div className="recent-list">{recent.map((r,i)=><div className="recent-row" key={`${r.id}-${i}`}><div className="recent-check"><CheckCircle2 size={18}/></div><div className="recent-desc"><b>{r.descripcion}</b><span className="mono">{r.codigo} · Zona {r.zona}</span></div><time>{new Date(r.fecha).toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit',second:'2-digit'})}</time></div>)}</div>:<p className="empty-inline">Tus lecturas recientes aparecerán aquí.</p>}</Card><Card>
+{pendientesOffline.length>0 && <div className="notice" style={{background:'#fff4dc',color:'#9a580c',border:'1px solid #f7e8c9'}}><span>{pendientesOffline.length} escaneo(s) pendiente(s) sin conexión{pendientesSinInventario>0?` (${pendientesSinInventario} antiguo(s) sin identificador de inventario, requieren revisión manual)`:''}. <button className="text-btn" onClick={flushPendientes}>Enviar ahora</button>{pendientesSinInventario>0 && <button className="text-btn" onClick={()=>{if(window.confirm(`¿Descartar ${pendientesSinInventario} lectura(s) antigua(s) sin identificador de inventario? No se registrarán en ningún inventario.`)) guardarPendientes(pendientesOffline.filter((x)=>x.inventarioId!=null));}}>Descartar antiguos</button>}</span></div>}<div className="scan-layout"><div className="scan-main"><Card className="scan-card"><div className="scan-card-header"><div className="scan-symbol"><ScanLine size={26}/></div><div><h2>Área de escaneo</h2><p className="muted">Cada lectura válida registra una unidad.</p></div></div><label>Zona de trabajo<select data-testid="zona-select" value={zoneId} onChange={e=>chooseZone(e.target.value)}><option value="">Selecciona la zona donde estás contando</option>{(()=>{const pdv=zones.filter(z=>(z.tipo||'PDV')!=='BODEGA').sort((a,b)=>a.numero-b.numero);const bod=zones.filter(z=>(z.tipo||'PDV')==='BODEGA').sort((a,b)=>a.numero-b.numero);return <>{pdv.length>0&&<optgroup label="PUNTO DE VENTA (PDV)">{pdv.map(z=><option value={z.id} key={z.id}>{z.numero} · {z.nombre||`Zona ${z.numero}`}</option>)}</optgroup>}{bod.length>0&&<optgroup label="BODEGA / ALMACÉN">{bod.map(z=><option value={z.id} key={z.id}>{z.numero} · {z.nombre||`Zona ${z.numero}`}</option>)}</optgroup>}</>;})()}</select></label>{zoneId&&<div className="selected-zone" data-testid="zona-seleccionada"><CheckCircle2 size={17}/><span>Zona seleccionada: <b>{`Zona ${zones.find(z=>String(z.id)===String(zoneId))?.numero}`}</b></span><button className="text-btn" data-testid="finalizar-zona" onClick={finishZone}>Finalizar zona</button></div>}<form id="scan-form" className="scan-form" onSubmit={scan}><label htmlFor="barcode">Código de barras</label><div className="scan-input-wrap"><Barcode size={23}/><input id="barcode" data-testid="barcode-input" ref={inputRef} value={code} onChange={e=>setCode(e.target.value)} placeholder="Escanea o escribe el código" autoComplete="off" autoFocus inputMode="numeric"/><button type="submit" data-testid="registrar-escaneo" className="btn primary" disabled={busy||!code.trim()}>{busy?<span className="spinner"/>:<ScanLine size={18}/>}<span>Registrar</span></button></div><p className="muted small">Compatible con el lector Zebra TC21/TC20: apunta al código y se registra solo. También puedes escribirlo.</p></form><div className="scan-tools">{cameraDisponible===false?<span className="scan-camera-hint"><ScanLine size={16}/> Lector Zebra activo: apunta al código con el gatillo y se registra solo.</span>:<button className="btn secondary" onClick={()=>setCamera(!camera)}><ScanLine size={17}/>{camera?'Ocultar cámara':'Escanear con cámara'}</button>}<button className="btn ghost" onClick={()=>{setCode('');inputRef.current?.focus();}}>Limpiar</button></div>{camera&&<CameraScanner onCode={handleCameraCode} onClose={()=>setCamera(false)}/>}</Card><Card><div className="card-heading"><div><h2>Últimas lecturas de esta sesión</h2><p className="muted">Las lecturas se guardan inmediatamente en la base de datos.</p></div></div>{recent.length?<div className="recent-list">{recent.map((r,i)=><div className="recent-row" key={`${r.id}-${i}`}><div className="recent-check"><CheckCircle2 size={18}/></div><div className="recent-desc"><b>{r.descripcion}</b><span className="mono">{r.codigo} · Zona {r.zona}</span></div><time>{new Date(r.fecha).toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit',second:'2-digit'})}</time></div>)}</div>:<p className="empty-inline">Tus lecturas recientes aparecerán aquí.</p>}</Card><Card>
   <div className="card-heading"><div><h2>Lecturas de la zona seleccionada</h2><p className="muted">Registro individual por unidad. Puedes eliminar una lectura accidental sin afectar las demás.</p></div><div className="heading-icon"><ScanLine size={18}/></div></div>
   {cargandoList ? <p className="empty-inline">Cargando lecturas…</p> : listError ? <Notice type="error" message={listError} onClose={()=>setListError('')}/> : listados.length ? (
     <div className="table-wrap" data-testid="lista-lecturas"><table>

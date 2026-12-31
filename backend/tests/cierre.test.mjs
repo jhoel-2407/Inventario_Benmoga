@@ -2,6 +2,7 @@ import "dotenv/config";
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { PrismaClient } from "@prisma/client";
+import bcrypt from "bcryptjs";
 import ExcelJS from "exceljs";
 import { app } from "../src/app.js";
 
@@ -10,16 +11,22 @@ const LOCAL_ID = 22;
 const PREFIJO = "TEST-CIERRE-6.1-";
 const creados = [];
 const codigosCreados = new Set();
+const usuariosCreados = [];
 let servidor = null;
 let baseUrl = "";
 let adminToken = "";
+let admin2Token = "";
+let admin2Id = 0;
+let admin2Nombre = "Admin Pruebas 2";
 let empToken = "";
+let emp2Token = "";
+let emp2Id = 0;
 let adminId = 0;
 let inventarioSemillaActivo = null;
 
-async function pedir(path, { method = "GET", token = adminToken, body } = {}) {
+async function pedir(path, { method, token = adminToken, body } = {}) {
   const resp = await fetch(`${baseUrl}${path}`, {
-    method,
+    method: method || (body ? "POST" : "GET"),
     headers: {
       ...(body ? { "Content-Type": "application/json" } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -50,9 +57,21 @@ async function limpiar() {
     await prisma.identificacionCodigo.deleteMany({ where: { inventarioId: id } });
     await prisma.inventario.deleteMany({ where: { id } });
   }
+  const zonasTemp = await prisma.zona.findMany({
+    where: { localId: LOCAL_ID, numero: { in: [998, 999] } },
+    select: { id: true },
+  });
+  if (zonasTemp.length) {
+    const zIds = zonasTemp.map((z) => z.id);
+    await prisma.sesionZona.deleteMany({ where: { zonaId: { in: zIds } } });
+    await prisma.zona.deleteMany({ where: { id: { in: zIds } } });
+  }
   if (codigosCreados.size) {
     await prisma.producto.deleteMany({ where: { codigoBarras: { in: [...codigosCreados] } } });
     codigosCreados.clear();
+  }
+  if (usuariosCreados.length) {
+    await prisma.usuario.deleteMany({ where: { id: { in: usuariosCreados.splice(0) } } });
   }
   if (inventarioSemillaActivo) {
     const inv = await prisma.inventario.findUnique({ where: { id: inventarioSemillaActivo } });
@@ -161,6 +180,29 @@ before(async () => {
     body: JSON.stringify({ correo: "operario1@benmoga.test", password: "Pruebas123*" }),
   });
   empToken = (await emp.json()).token;
+  const emp2 = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ correo: "operario2@benmoga.test", password: "Pruebas123*" }),
+  });
+  const e2 = await emp2.json();
+  emp2Token = e2.token;
+  emp2Id = e2.usuario.id;
+  const admin2 = await prisma.usuario.create({
+    data: {
+      nombre: admin2Nombre,
+      correo: `admin2.cierre.${Date.now()}@benmoga.test`,
+      passwordHash: await bcrypt.hash("Pruebas123*", 10),
+      rol: "ADMINISTRADORA",
+    },
+  });
+  admin2Id = admin2.id;
+  usuariosCreados.push(admin2.id);
+  const login2 = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ correo: admin2.correo, password: "Pruebas123*" }),
+  });
+  assert.equal(login2.status, 200);
+  admin2Token = (await login2.json()).token;
 });
 
 after(async () => {
@@ -385,5 +427,289 @@ test("Excel normal y definitivo: hojas originales + 4 hojas de cierre y totales 
   assert.equal(sSobr.getRow(2).getCell(13).value, 2);
   assert.equal(sSobr.getRow(2).getCell(14).value, 1);
   assert.equal(wb.getWorksheet("Faltantes").getRow(2).getCell(12).value, 3);
-  assert.equal(wb.getWorksheet("Por referencia").getRow(2).getCell(11).value, "DIFERENCIAS MIXTAS");
+  assert.equal(wb.getWorksheet("Por referencia").getRow(2).getCell(11).value, 0);
+  assert.equal(wb.getWorksheet("Por referencia").getRow(2).getCell(12).value, "DIFERENCIAS MIXTAS");
 });
+
+test("totales de referencia incluyen códigos exactos, atributos completos, zonas de corrección y Excel consistente", async () => {
+  const { inv, zona } = await nuevoEscenario("exactos-y-atributos");
+  const attrs = {
+    referencia: "REF-COMPLETA-61", item: "ITEM-61", detalle1: "M",
+    detalle2: "NEGRO", genero: "CABALLERO", estilo: "SLIM", subGrupo: "JEANS",
+  };
+  await codigo(inv, zona, "7990000001101", 2, 2, { ...attrs, descripcion: "Exacto" });
+  await codigo(inv, zona, "7990000001102", 3, 0, { ...attrs, descripcion: "Faltante 2" });
+
+  // Escaneo con último dígito extra: la zona del código corregido se atribuye
+  // al código real del producto, no al texto leído.
+  const sesion = await sesionActiva(emp2Id, zona.id);
+  const corr = await pedir("/api/escaneos", { token: emp2Token, body: { codigoBarras: "79900000011029" } });
+  assert.equal(corr.status, 201);
+  await prisma.sesionZona.delete({ where: { id: sesion.id } });
+
+  const previa = (await pedir(`/api/cierre/vista-previa?localId=${LOCAL_ID}`)).body;
+  assert.equal(previa.resumen.unidadesMaestra, 5);
+  assert.equal(previa.resumen.unidadesEscaneadas, 3);
+  assert.equal(previa.resumen.faltantes, 2);
+  const ref = previa.porReferencia.find((r) => r.referencia === attrs.referencia);
+  assert.ok(ref);
+  assert.equal(ref.codigos, 2, "suma TODOS los códigos de la referencia, incluidos los exactos");
+  assert.equal(ref.codigosAfectados, 1);
+  assert.equal(ref.existencia, 5);
+  assert.equal(ref.contado, 3);
+  assert.equal(ref.faltantes, 2);
+  const c = previa.porCodigo.find((x) => x.codigoBarras === "7990000001102");
+  assert.equal(c.contado, 1);
+  assert.equal(c.zonas, "999");
+  for (const k of ["item", "detalle1", "detalle2", "genero", "estilo", "subGrupo"]) {
+    assert.equal(c[k], attrs[k], `atributo ${k} conservado`);
+  }
+
+  const fin = await pedir("/api/cierre/finalizar", {
+    method: "POST", body: { inventarioId: inv.id, localId: LOCAL_ID, confirmarNovedadesPendientes: true },
+  });
+  assert.equal(fin.status, 200);
+  const informe = (await pedir(`/api/cierre/informe/${inv.id}`)).body;
+  const snap = informe.datos;
+  assert.equal(snap.inventario.estado, "CERRADO");
+  assert.ok(snap.inventario.fechaCierre);
+  assert.equal(snap.inventario.cerradoPorId, adminId);
+  assert.equal(snap.inventario.cerradoPor.nombre, "Admin Pruebas");
+  assert.ok(snap.inventario.fechaInventario);
+  assert.equal(informe.generadoEn, snap.inventario.fechaCierre);
+  assert.equal(fin.body.cerradoEn, snap.inventario.fechaCierre);
+  assert.equal(snap.resumen.faltantes, 2);
+
+  const resp = await pedir(`/api/inventarios/${inv.id}/reporte.xlsx`);
+  assert.equal(resp.status, 200);
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(resp.buffer);
+  const sRes = wb.getWorksheet("Resumen de cierre");
+  const valores = {};
+  sRes.eachRow((f) => { valores[String(f.getCell(1).value || "")] = f.getCell(2).value; });
+  assert.equal(valores["Administrador responsable"], "Admin Pruebas");
+  assert.equal(valores["Estado del inventario"], "CERRADO");
+  assert.equal(valores["Fecha y hora de cierre"], new Date(informe.generadoEn).toLocaleString("es-CO"));
+
+  const sRef = wb.getWorksheet("Por referencia");
+  const ultima = sRef.getRow(sRef.rowCount);
+  assert.equal(ultima.getCell(1).value, "TOTAL DE REFERENCIAS AFECTADAS");
+  let sumaFalt = 0;
+  for (let i = 2; i < sRef.rowCount; i++) sumaFalt += Number(sRef.getRow(i).getCell(7).value || 0);
+  assert.equal(ultima.getCell(7).value, sumaFalt);
+  assert.equal(ultima.getCell(7).value, 2, "el subtotal incluye el código exacto de la referencia");
+  assert.equal(ultima.getCell(5).value, 5);
+  assert.equal(ultima.getCell(6).value, 3);
+  const sFalt = wb.getWorksheet("Faltantes");
+  assert.equal(String(sFalt.getRow(2).getCell(1).value), "7990000001102");
+  assert.equal(sFalt.getRow(2).getCell(9).value, "JEANS");
+  assert.ok((await pedir(`/api/inventarios/${inv.id}/reporte.csv`)).status === 200, "CSV de regresión");
+});
+
+test("una sola advertencia por código sin lecturas; retirar confirmaciones huérfanas permite cerrar", async () => {
+  const { inv, zona } = await nuevoEscenario("un-aviso-por-codigo");
+  await codigo(inv, zona, "7990000001111", 1, 1, { referencia: "REF-HUERF" });
+  const confA = await confirmar(inv, "7990000001111", 1);
+  const confB = await confirmar(inv, "7990000001111", 1);
+  const confC = await confirmar(inv, "7990000001112", 1);
+  const lectura = await prisma.escaneo.findFirst({ where: { inventarioId: inv.id } });
+  await prisma.escaneo.delete({ where: { id: lectura.id } });
+
+  const d = (await pedir(`/api/cierre/vista-previa?localId=${LOCAL_ID}`)).body;
+  const sinLecturas = d.advertencias.filter((a) => a.tipo === "sin_lecturas");
+  assert.equal(sinLecturas.length, 2, "una advertencia por código, no una por confirmación");
+  assert.equal(d.advertencias.filter((a) => a.tipo === "exceso_confirmado").length, 0);
+  assert.equal(d.puedeFinalizar, false);
+  assert.equal((await pedir("/api/cierre/finalizar", {
+    method: "POST", body: { inventarioId: inv.id, localId: LOCAL_ID, confirmarNovedadesPendientes: true },
+  })).status, 409);
+
+  for (const c of [confA, confB, confC]) {
+    assert.equal((await pedir(`/api/escaneos/sobrantes/${c.id}`, { method: "DELETE" })).status, 200);
+  }
+  const limpio = (await pedir(`/api/cierre/vista-previa?localId=${LOCAL_ID}`)).body;
+  assert.equal(limpio.advertencias.length, 0);
+  assert.equal((await pedir("/api/cierre/finalizar", {
+    method: "POST", body: { inventarioId: inv.id, localId: LOCAL_ID, confirmarNovedadesPendientes: true },
+  })).status, 200);
+});
+
+test("zonas compartidas: sesión activa bloquea el cierre con el mismo criterio en listado y actividad", async () => {
+  const { inv, zona } = await nuevoEscenario("zona-compartida");
+  await codigo(inv, zona, "7990000001131", 1, 1, { referencia: "REF-ZC" });
+  const compartida = await prisma.zona.create({
+    data: { localId: LOCAL_ID, inventarioId: null, numero: 998, nombre: "Zona compartida prueba" },
+  });
+  const listado = (await pedir(`/api/zonas?localId=${LOCAL_ID}`)).body;
+  assert.ok(listado.zonas.some((z) => z.id === compartida.id), "listado usa el mismo criterio que cierre");
+
+  // Sesión finalizada de un inventario anterior: no debe bloquear el actual.
+  const antes = new Date(new Date(inv.fechaInventario).getTime() - 3600000);
+  await prisma.sesionZona.create({
+    data: { usuarioId: emp2Id, zonaId: compartida.id, estado: "FINALIZADA", inicio: antes, fin: antes },
+  });
+  let previa = (await pedir(`/api/cierre/vista-previa?localId=${LOCAL_ID}`)).body;
+  assert.equal(previa.zonas.sesionesActivas, 0);
+  assert.equal(previa.puedeFinalizar, true);
+
+  const sesion = await prisma.sesionZona.create({
+    data: { usuarioId: emp2Id, zonaId: compartida.id, estado: "ACTIVA" },
+  });
+  const actividad = (await pedir(`/api/zonas/actividad?localId=${LOCAL_ID}`)).body;
+  assert.ok(actividad.sesiones.some((s) => s.id === sesion.id));
+  previa = (await pedir(`/api/cierre/vista-previa?localId=${LOCAL_ID}`)).body;
+  assert.equal(previa.zonas.sesionesActivas, 1);
+  assert.equal(previa.puedeFinalizar, false);
+  assert.ok(previa.bloqueos.some((b) => b.includes("sesiones")));
+  assert.equal((await pedir("/api/cierre/finalizar", {
+    method: "POST", body: { inventarioId: inv.id, localId: LOCAL_ID, confirmarNovedadesPendientes: true },
+  })).status, 409);
+
+  // Finalizar la sesión con el endpoint protegido desbloquea el cierre.
+  assert.equal((await pedir("/api/zonas/finalizar", { method: "POST", token: emp2Token, body: {} })).status, 200);
+  assert.equal((await pedir("/api/cierre/finalizar", {
+    method: "POST", body: { inventarioId: inv.id, localId: LOCAL_ID, confirmarNovedadesPendientes: true },
+  })).status, 200);
+});
+
+test("lecturas offline de inventario cerrado se rechazan sin reasignarse; captura válida conserva origen", async () => {
+  const { inv: cerrado, zona: zonaCerrada } = await nuevoEscenario("offline-cerrado");
+  assert.equal((await pedir("/api/cierre/finalizar", {
+    method: "POST", body: { inventarioId: cerrado.id, localId: LOCAL_ID, confirmarNovedadesPendientes: true },
+  })).status, 200);
+
+  const { inv: activo, zona } = await nuevoEscenario("offline-activo");
+  await codigo(activo, zona, "7990000001141", 2, 0, { referencia: "REF-OFF" });
+  const sesion = await prisma.sesionZona.create({
+    data: { usuarioId: emp2Id, zonaId: zona.id, estado: "ACTIVA" },
+  });
+  const captura = new Date(Date.now() - 60000).toISOString();
+
+  const rechazada = await pedir("/api/escaneos", {
+    token: emp2Token,
+    body: { codigoBarras: "7990000001141", inventarioId: cerrado.id, localId: LOCAL_ID, zonaId: zona.id, sesionId: sesion.id, fechaCaptura: captura },
+  });
+  assert.equal(rechazada.status, 409);
+  assert.equal(await prisma.escaneo.count({ where: { codigoLeido: "7990000001141" } }), 0, "no se reasignó al inventario activo");
+  assert.equal((await pedir("/api/escaneos", {
+    token: emp2Token,
+    body: { codigoBarras: "7990000001141", inventarioId: activo.id, localId: 999, zonaId: zona.id },
+  })).status, 403);
+  assert.equal((await pedir("/api/escaneos", {
+    token: emp2Token,
+    body: { codigoBarras: "7990000001141", inventarioId: activo.id, localId: LOCAL_ID, zonaId: zonaCerrada.id },
+  })).status, 409);
+  assert.equal((await pedir("/api/escaneos", {
+    token: emp2Token,
+    body: { codigoBarras: "7990000001141", inventarioId: activo.id, fechaCaptura: "no-es-fecha" },
+  })).status, 400);
+
+  const aceptada = await pedir("/api/escaneos", {
+    token: emp2Token,
+    body: { codigoBarras: "7990000001141", inventarioId: activo.id, localId: LOCAL_ID, zonaId: zona.id, sesionId: sesion.id, fechaCaptura: captura },
+  });
+  assert.equal(aceptada.status, 201);
+  const fila = await prisma.escaneo.findFirst({ where: { inventarioId: activo.id, codigoLeido: "7990000001141" } });
+  assert.equal(Number(fila.inventarioId), activo.id);
+  assert.equal(Number(fila.zonaId), zona.id);
+  assert.ok(Math.abs(new Date(fila.leidoEn).getTime() - new Date(captura).getTime()) < 1000, "conserva fecha de captura");
+});
+
+test("cierre simultáneo por dos administradoras: snapshot del responsable real y escrituras concurrentes bloqueadas", async () => {
+  const { inv, zona } = await nuevoEscenario("dos-admins");
+  const code = "7990000001151";
+  await codigo(inv, zona, code, 1, 3, { referencia: "REF-2ADM" });
+  const conf = await confirmar(inv, code, 2);
+  const lectura = await prisma.escaneo.findFirst({ where: { inventarioId: inv.id, codigoLeido: code } });
+
+  const [r1, r2] = await Promise.all([
+    pedir("/api/cierre/finalizar", { method: "POST", body: { inventarioId: inv.id, localId: LOCAL_ID, confirmarNovedadesPendientes: true } }),
+    pedir("/api/cierre/finalizar", { method: "POST", token: admin2Token, body: { inventarioId: inv.id, localId: LOCAL_ID, confirmarNovedadesPendientes: true } }),
+  ]);
+  const ganador = r1.status === 200 ? { resp: r1, token: adminToken, id: adminId, nombre: "Admin Pruebas" }
+    : { resp: r2, token: admin2Token, id: admin2Id, nombre: admin2Nombre };
+  assert.deepEqual([r1.status, r2.status].sort(), [200, 409]);
+  assert.equal(await prisma.informeCierre.count({ where: { inventarioId: inv.id } }), 1);
+  const snap = (await pedir(`/api/cierre/informe/${inv.id}`)).body.datos;
+  assert.equal(snap.inventario.cerradoPorId, ganador.id);
+  assert.equal(snap.inventario.cerradoPor.nombre, ganador.nombre);
+  assert.equal(ganador.resp.body.cerradoPor, ganador.nombre);
+  const antes = JSON.stringify(snap);
+
+  const intentos = await Promise.allSettled([
+    pedir(`/api/escaneos/${lectura.id}?tipo=escaneo`, { method: "DELETE" }),
+    pedir("/api/escaneos/identificar", { method: "POST", body: { inventarioId: inv.id, codigoBarras: code, referencia: "CAMBIO" } }),
+    pedir("/api/escaneos/sobrantes", { method: "POST", body: { inventarioId: inv.id, codigoBarras: code, cantidad: 1 } }),
+    pedir(`/api/escaneos/sobrantes/${conf.id}`, { method: "DELETE" }),
+    pedir(`/api/inventarios/${inv.id}/reiniciar-escaneos`, { method: "POST" }),
+    pedir(`/api/inventarios/${inv.id}/activar`, { method: "PATCH" }),
+    pedir(`/api/inventarios/${inv.id}?confirmar=SI`, { method: "DELETE" }),
+  ]);
+  for (const r of intentos) {
+    assert.equal(r.status, "fulfilled", "ninguna escritura concurrente produjo error 500");
+    assert.equal(r.value.status, 409, `escritura posterior al cierre rechazada: ${r.value.status}`);
+  }
+  assert.equal(JSON.stringify((await pedir(`/api/cierre/informe/${inv.id}`)).body.datos), antes);
+});
+
+test("escaneos simultáneos de varios empleados y cambio concurrente de zona sin perder lecturas", async () => {
+  const { inv, zona } = await nuevoEscenario("multi-empleado");
+  const code = "7990000001161";
+  await codigo(inv, zona, code, 20, 0, { referencia: "REF-MULTI" });
+  const compartida = await prisma.zona.create({
+    data: { localId: LOCAL_ID, inventarioId: null, numero: 998, nombre: "Compartida multi" },
+  });
+  const [s1, s2] = await Promise.all([
+    pedir("/api/zonas/seleccionar", { token: empToken, body: { zonaId: zona.id } }),
+    pedir("/api/zonas/seleccionar", { token: emp2Token, body: { zonaId: compartida.id } }),
+  ]);
+  assert.equal(s1.status, 201);
+  assert.equal(s2.status, 201);
+
+  const escaneos = await Promise.all(Array.from({ length: 10 }, (_, i) =>
+    pedir("/api/escaneos", { token: i % 2 ? emp2Token : empToken, body: { codigoBarras: code } }),
+  ));
+  assert.ok(escaneos.every((r) => r.status === 201));
+  assert.equal(await prisma.escaneo.count({ where: { inventarioId: inv.id } }), 10);
+
+  // Cambio de zona concurrente con lecturas del mismo empleado.
+  const [cambio, ...mas] = await Promise.all([
+    pedir("/api/zonas/seleccionar", { token: empToken, body: { zonaId: compartida.id } }),
+    ...Array.from({ length: 6 }, () => pedir("/api/escaneos", { token: empToken, body: { codigoBarras: code } })),
+  ]);
+  assert.equal(cambio.status, 201);
+  assert.ok(mas.every((r) => r.status === 201));
+  assert.equal(await prisma.escaneo.count({ where: { inventarioId: inv.id } }), 16);
+});
+
+test("cierre y activación/maestra concurrentes se serializan sin deadlocks; historial permanece inmutable", async () => {
+  const { inv: otra } = await nuevoEscenario("serializacion-b");
+  await activarInventarioDirecto(otra.id);
+  const { inv, zona } = await nuevoEscenario("serializacion-a");
+  await codigo(inv, zona, "7990000001171", 1, 1, { referencia: "REF-SER" });
+
+  const resultados = await Promise.allSettled([
+    pedir("/api/cierre/finalizar", {
+      method: "POST", body: { inventarioId: inv.id, localId: LOCAL_ID, confirmarNovedadesPendientes: true },
+    }),
+    pedir(`/api/inventarios/${otra.id}/activar`, { method: "PATCH" }),
+    pedir(`/api/inventarios/${inv.id}/reiniciar-escaneos`, { method: "POST" }),
+  ]);
+  assert.ok(resultados.every((r) => r.status === "fulfilled"), "sin deadlocks ni 500");
+  assert.ok(resultados.every((r) => [200, 409].includes(r.value.status)),
+    `estados inesperados: ${resultados.map((r) => r.value?.status ?? r.reason?.message).join(', ')}`);
+
+  const informe = await pedir(`/api/cierre/informe/${inv.id}`);
+  if (informe.status === 200) {
+    const snap = JSON.stringify(informe.body.datos);
+    const { inv: posterior, zona: zonaPost } = await nuevoEscenario("post-serializacion");
+    await codigo(posterior, zonaPost, "7990000001172", 5, 1, { referencia: "REF-POST" });
+    assert.equal((await pedir(`/api/inventarios/${posterior.id}/activar`, { method: "PATCH" })).status, 200);
+    assert.equal(JSON.stringify((await pedir(`/api/cierre/informe/${inv.id}`)).body.datos), snap);
+  }
+});
+
+async function activarInventarioDirecto(id) {
+  const r = await pedir(`/api/inventarios/${id}/activar`, { method: "PATCH" });
+  assert.equal(r.status, 200);
+}

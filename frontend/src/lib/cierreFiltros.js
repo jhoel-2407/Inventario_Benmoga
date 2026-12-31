@@ -9,6 +9,13 @@ export const FILTROS_CIERRE = [
   { k: 'NA_SIN_IDENTIFICAR', label: 'N/A sin identificar' },
 ];
 
+// "Diferencias mixtas" es un estado exclusivo de la vista por referencia.
+export const FILTROS_CIERRE_CODIGO = FILTROS_CIERRE.filter((f) => f.k !== 'MIXTAS');
+
+export function filtrosParaVista(vista) {
+  return vista === 'CODIGO' ? FILTROS_CIERRE_CODIGO : FILTROS_CIERRE;
+}
+
 export const POR_PAGINA_CIERRE = 25;
 
 export function coincideFiltroCierre(filtro, item, codigosRel = []) {
@@ -23,6 +30,13 @@ export function coincideFiltroCierre(filtro, item, codigosRel = []) {
   return true;
 }
 
+function textoDeItem(item) {
+  return [
+    item.codigoBarras, item.referencia, item.descripcion,
+    item.item, item.detalle1, item.detalle2, item.genero, item.estilo, item.subGrupo,
+  ].filter(Boolean).join(' ').toLowerCase();
+}
+
 export function aplicarFiltrosCierre({
   vista = 'REFERENCIA',
   porReferencia = [],
@@ -34,13 +48,23 @@ export function aplicarFiltrosCierre({
 }) {
   const q = String(texto || '').trim().toLowerCase();
   const base = vista === 'REFERENCIA' ? porReferencia : porCodigo.filter((c) => c.faltante > 0 || c.sobrante > 0);
+  const filtroEfectivo = vista === 'CODIGO' && filtro === 'MIXTAS' ? 'TODOS' : filtro;
   return base
     .filter((item) => coincideFiltroCierre(
-      filtro,
+      filtroEfectivo,
       item,
       vista === 'REFERENCIA' ? (codigosPorRef.get(item.referencia) || []) : [item],
     ))
-    .filter((item) => !q || `${item.codigoBarras || ''} ${item.referencia || ''} ${item.descripcion || ''}`.toLowerCase().includes(q))
+    .filter((item) => {
+      if (!q) return true;
+      if (textoDeItem(item).includes(q)) return true;
+      // Desde la vista por referencia, buscar un código de barras individual
+      // debe devolver la referencia a la que pertenece (incluidos códigos exactos).
+      if (vista === 'REFERENCIA') {
+        return (codigosPorRef.get(item.referencia) || []).some((c) => textoDeItem(c).includes(q));
+      }
+      return false;
+    })
     .slice()
     .sort((a, b) => {
       const fA = a.faltantes ?? a.faltante;

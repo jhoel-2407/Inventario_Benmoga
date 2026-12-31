@@ -1,5 +1,6 @@
 import { prisma } from "../lib/prisma.js";
 import { invalidarInventarioCache } from "./escaneos.service.js";
+import { bloquearInventariosDelLocal } from "../lib/inventarioLock.js";
 import {
   comparativoDeInventario,
   comparativoPorReferencia,
@@ -101,20 +102,31 @@ export async function obtenerComparativoActivo(localId) {
 export async function activarInventario(id) {
   if (!Number.isInteger(id)) throw errorConEstado("ID inválido.", 400);
 
-  const objetivo = await prisma.inventario.findUnique({
-    where: { id },
-    include: { informeCierre: { select: { id: true } } },
-  });
-  if (!objetivo) throw errorConEstado("Inventario no encontrado.", 404);
-  if (objetivo.informeCierre) throw errorConEstado("No se puede reactivar un inventario con cierre formal.", 409);
-
+  // El bloqueo de todas las filas del local se adquiere antes de validar, para
+  // que un cierre concurrente no pueda activarse entre validación y escritura.
+  let localId = null;
   const resultado = await prisma.$transaction(async (tx) => {
+    // Se localiza el local sin bloquear para adquirir después TODOS los
+    // bloqueos del local en un único orden determinista (id ascendente).
+    const indagacion = await tx.$queryRaw`
+      SELECT localId FROM Inventario WHERE id = ${id}
+    `;
+    if (!indagacion.length) throw errorConEstado("Inventario no encontrado.", 404);
+    localId = Number(indagacion[0].localId);
+    await bloquearInventariosDelLocal(tx, localId);
+
+    const objetivo = await tx.inventario.findUnique({
+      where: { id },
+      include: { informeCierre: { select: { id: true } } },
+    });
+    if (objetivo.informeCierre) throw errorConEstado("No se puede reactivar un inventario con cierre formal.", 409);
+
     await tx.inventario.updateMany({
-      where: { estado: "ACTIVO", localId: objetivo.localId },
+      where: { estado: "ACTIVO", localId },
       data: { estado: "CERRADO" },
     });
     await tx.sesionZona.updateMany({
-      where: { estado: "ACTIVA", zona: { localId: objetivo.localId } },
+      where: { estado: "ACTIVA", zona: { localId } },
       data: { estado: "FINALIZADA", fin: new Date() },
     });
     return tx.inventario.update({
@@ -123,7 +135,7 @@ export async function activarInventario(id) {
     });
   });
 
-  invalidarInventarioCache(objetivo.localId);
+  invalidarInventarioCache(localId);
   return resultado;
 }
 
@@ -183,39 +195,53 @@ export async function impactoInventario(id) {
 export async function eliminarInventario(id, confirmado) {
   if (!Number.isInteger(id)) throw errorConEstado("ID inválido.", 400);
 
-  const inventario = await prisma.inventario.findUnique({
-    where: { id },
-    include: { _count: { select: { productos: true, escaneos: true } }, informeCierre: { select: { id: true } } },
-  });
-  if (!inventario) throw errorConEstado("Inventario no encontrado.", 404);
-  if (inventario.informeCierre) throw errorConEstado("No se puede eliminar un inventario con cierre formal.", 409);
+  let localId = null;
+  const resultado = await prisma.$transaction(async (tx) => {
+    // Se localiza el local sin bloquear para adquirir después TODOS los
+    // bloqueos del local en un único orden determinista (id ascendente).
+    const indagacion = await tx.$queryRaw`
+      SELECT localId FROM Inventario WHERE id = ${id}
+    `;
+    if (!indagacion.length) throw errorConEstado("Inventario no encontrado.", 404);
+    localId = Number(indagacion[0].localId);
+    await bloquearInventariosDelLocal(tx, localId);
 
-  const lecturas = inventario._count.escaneos;
-  if (lecturas > 0 && !confirmado) {
-    return {
-      tipo: "requiere_confirmacion",
-      lecturas,
-      impacto: {
-        productos: inventario._count.productos,
-        escaneos: lecturas,
-      },
-    };
-  }
+    const inventario = await tx.inventario.findUnique({
+      where: { id },
+      include: { _count: { select: { productos: true, escaneos: true } }, informeCierre: { select: { id: true } } },
+    });
+    if (inventario.informeCierre) {
+      throw errorConEstado("No se puede eliminar un inventario con cierre formal.", 409);
+    }
 
-  await prisma.$transaction([
-    prisma.escaneo.deleteMany({ where: { inventarioId: id } }),
-    prisma.escaneoNovedad.deleteMany({ where: { inventarioId: id } }),
+    const lecturas = inventario._count.escaneos;
+    if (lecturas > 0 && !confirmado) {
+      return {
+        tipo: "requiere_confirmacion",
+        lecturas,
+        impacto: {
+          productos: inventario._count.productos,
+          escaneos: lecturas,
+        },
+      };
+    }
+
+    await tx.escaneo.deleteMany({ where: { inventarioId: id } });
+    await tx.escaneoNovedad.deleteMany({ where: { inventarioId: id } });
     // Eliminar sesiones y zonas asociadas a este inventario, para que al
     // borrarlo no queden zonas "huérfanas" y el siguiente inventario arranque limpio.
-    prisma.sesionZona.deleteMany({ where: { zona: { inventarioId: id } } }),
-    prisma.zona.deleteMany({ where: { inventarioId: id } }),
-    prisma.inventario.delete({ where: { id } }),
-  ]);
+    await tx.sesionZona.deleteMany({ where: { zona: { inventarioId: id } } });
+    await tx.zona.deleteMany({ where: { inventarioId: id } });
+    await tx.inventario.delete({ where: { id } });
 
-  return {
-    tipo: "ok",
-    mensaje: `Inventario eliminado correctamente (${lecturas} lecturas borradas).`,
-  };
+    return {
+      tipo: "ok",
+      mensaje: `Inventario eliminado correctamente (${lecturas} lecturas borradas).`,
+    };
+  });
+
+  if (resultado.tipo === "ok") invalidarInventarioCache(localId);
+  return resultado;
 }
 
 // Actualiza el maestro de un inventario YA EXISTENTE (típicamente el activo),
@@ -225,14 +251,14 @@ export async function eliminarInventario(id, confirmado) {
 export async function actualizarMaestroInventario({ inventarioId, archivo, mapeo, usuarioId }) {
   if (!Number.isInteger(inventarioId)) throw errorConEstado("ID inválido.", 400);
 
-  const inventario = await prisma.inventario.findUnique({
+  const inventarioPre = await prisma.inventario.findUnique({
     where: { id: inventarioId },
     include: { local: true },
   });
-  if (!inventario) throw errorConEstado("Inventario no encontrado.", 404);
-  if (inventario.estado === "CERRADO") throw errorConEstado("No se puede actualizar el maestro de un inventario cerrado.", 409);
+  if (!inventarioPre) throw errorConEstado("Inventario no encontrado.", 404);
+  if (inventarioPre.estado === "CERRADO") throw errorConEstado("No se puede actualizar el maestro de un inventario cerrado.", 409);
 
-  const local = inventario.local;
+  const local = inventarioPre.local;
   let mapeoExplicito = null;
   if (mapeo) {
     try { mapeoExplicito = typeof mapeo === "string" ? JSON.parse(mapeo) : mapeo; }
@@ -293,6 +319,13 @@ export async function actualizarMaestroInventario({ inventarioId, archivo, mapeo
   }
 
   await prisma.$transaction(async (tx) => {
+    // Bloqueo determinista de los inventarios del local + validación de estado
+    // dentro de la misma transacción que aplica el maestro.
+    const filasLocal = await bloquearInventariosDelLocal(tx, local.id);
+    const bloqueado = filasLocal.find((f) => f.id === inventarioId);
+    if (!bloqueado || bloqueado.estado !== "ACTIVO") {
+      throw errorConEstado("No se puede actualizar el maestro de un inventario cerrado.", 409);
+    }
     for (const r of relacionesNuevas) {
       if (r.tipo === "upd") {
         const p = r.p;
@@ -355,12 +388,11 @@ export async function actualizarMaestroInventario({ inventarioId, archivo, mapeo
     }
   }, { timeout: 120000, maxWait: 10000 });
 
-  invalidarInventarioCache(inventario.localId);
-  invalidarInventarioCache(inventario.localId);
+  invalidarInventarioCache(local.id);
 
   return {
     tipo: "ok",
-    inventario: { id: inventario.id, nombre: inventario.nombre, estado: inventario.estado, local: { id: local.id, nombre: local.nombre } },
+    inventario: { id: inventarioPre.id, nombre: inventarioPre.nombre, estado: inventarioPre.estado, local: { id: local.id, nombre: local.nombre } },
     productosActualizados: actualizados,
     productosNuevos: nuevos,
     totalErrores: resultado.errores.length,
@@ -375,32 +407,42 @@ export async function actualizarMaestroInventario({ inventarioId, archivo, mapeo
 export async function reiniciarEscaneosInventario(id) {
   if (!Number.isInteger(id)) throw errorConEstado("ID inválido.", 400);
 
-  const inventario = await prisma.inventario.findUnique({
-    where: { id },
-    include: { informeCierre: { select: { id: true } } },
+  let localId = null;
+  const resultado = await prisma.$transaction(async (tx) => {
+    // Se localiza el local sin bloquear para adquirir después TODOS los
+    // bloqueos del local en un único orden determinista (id ascendente).
+    const indagacion = await tx.$queryRaw`
+      SELECT localId FROM Inventario WHERE id = ${id}
+    `;
+    if (!indagacion.length) throw errorConEstado("Inventario no encontrado.", 404);
+    localId = Number(indagacion[0].localId);
+    await bloquearInventariosDelLocal(tx, localId);
+
+    const inventario = await tx.inventario.findUnique({
+      where: { id },
+      include: { informeCierre: { select: { id: true } } },
+    });
+    if (inventario.informeCierre || inventario.estado !== "ACTIVO") {
+      throw errorConEstado("No se puede reiniciar el conteo de un inventario cerrado.", 409);
+    }
+
+    const delEsc = await tx.escaneo.deleteMany({ where: { inventarioId: id } });
+    const delNov = await tx.escaneoNovedad.deleteMany({ where: { inventarioId: id } });
+
+    // Finaliza sesiones activas del local para que el conteo arranque limpio.
+    await tx.sesionZona.updateMany({
+      where: { estado: "ACTIVA", zona: { localId } },
+      data: { estado: "FINALIZADA", fin: new Date() },
+    });
+
+    return {
+      ok: true,
+      mensaje: `Conteo reiniciado: ${delEsc.count} lecturas y ${delNov.count} novedades (N/A) borradas. El maestro se conserva.`,
+      lecturasBorradas: delEsc.count,
+      novedadesBorradas: delNov.count,
+    };
   });
-  if (!inventario) throw errorConEstado("Inventario no encontrado.", 404);
-  if (inventario.informeCierre || inventario.estado !== "ACTIVO") {
-    throw errorConEstado("No se puede reiniciar el conteo de un inventario cerrado.", 409);
-  }
 
-  const [delEsc, delNov] = await prisma.$transaction([
-    prisma.escaneo.deleteMany({ where: { inventarioId: id } }),
-    prisma.escaneoNovedad.deleteMany({ where: { inventarioId: id } }),
-  ]);
-
-  // Finaliza sesiones activas del local para que el conteo arranque limpio.
-  await prisma.sesionZona.updateMany({
-    where: { estado: "ACTIVA", zona: { localId: inventario.localId } },
-    data: { estado: "FINALIZADA", fin: new Date() },
-  });
-
-  invalidarInventarioCache(inventario.localId);
-
-  return {
-    ok: true,
-    mensaje: `Conteo reiniciado: ${delEsc.count} lecturas y ${delNov.count} novedades (N/A) borradas. El maestro se conserva.`,
-    lecturasBorradas: delEsc.count,
-    novedadesBorradas: delNov.count,
-  };
+  invalidarInventarioCache(localId);
+  return resultado;
 }

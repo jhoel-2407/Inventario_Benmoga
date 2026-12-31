@@ -6,8 +6,8 @@ import { prisma } from "../lib/prisma.js";
 //   2) ordenar por una columna de una tabla relacionada (JOIN + filesort)
 // Incluye también los códigos desconocidos (#N/A): escaneos de códigos que
 // no existen en la maestra del inventario (almacenados en EscaneoNovedad).
-export async function comparativoDeInventario(inventarioId) {
-  const conocidos = await prisma.$queryRaw`
+export async function comparativoDeInventario(inventarioId, client = prisma) {
+  const conocidos = await client.$queryRaw`
     SELECT p.codigoBarras AS codigoBarras,
            CASE WHEN ip.descriptoresCargados THEN ip.item
                 ELSE p.item END AS item,
@@ -17,6 +17,8 @@ export async function comparativoDeInventario(inventarioId) {
                 ELSE p.genero END AS genero,
            CASE WHEN ip.descriptoresCargados THEN ip.estilo
                 ELSE p.estilo END AS estilo,
+           CASE WHEN ip.descriptoresCargados THEN ip.subGrupo
+                ELSE p.subGrupo END AS subGrupo,
            CASE WHEN ip.descriptoresCargados
                 THEN COALESCE(NULLIF(ip.referencia,''), NULLIF(ip.item,''), NULLIF(ip.estilo,''), '')
                 ELSE COALESCE(NULLIF(p.referencia,''), NULLIF(p.item,''), NULLIF(p.estilo,''), '')
@@ -38,7 +40,7 @@ export async function comparativoDeInventario(inventarioId) {
   // Códigos desconocidos: distintos codigoLeido en EscaneoNovedad que NO están
   // en la maestra de este inventario. Se enriquecen con el catálogo global si
   // el código existe allí (solo para mostrar descripción, sin inventar atributos).
-  const desconocidosRaw = await prisma.$queryRaw`
+  const desconocidosRaw = await client.$queryRaw`
     SELECT n.codigoLeido AS codigoBarras,
            COALESCE(p.item, '') AS item,
            COALESCE(p.descripcion, '') AS descripcion,
@@ -61,7 +63,7 @@ export async function comparativoDeInventario(inventarioId) {
     GROUP BY n.codigoLeido, p.item, p.descripcion, p.genero, p.estilo, p.detalle1, p.detalle2, p.subGrupo
     ORDER BY n.codigoLeido ASC
   `;
-  const ids = await prisma.identificacionCodigo.findMany({ where: { inventarioId } });
+  const ids = await client.identificacionCodigo.findMany({ where: { inventarioId } });
   const idMap = new Map(ids.map((i) => [i.codigoBarras, i]));
   const desconocidos = desconocidosRaw.map((r) => {
     const id = idMap.get(r.codigoBarras);

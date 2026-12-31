@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { useNavigate, useParams } from 'react-router-dom';
 import { AlertTriangle, ArrowLeft, Barcode, CheckCircle2, ClipboardList, Download, RefreshCw, ShieldCheck } from 'lucide-react';
 import { api } from '../lib/api.js';
-import { FILTROS_CIERRE, POR_PAGINA_CIERRE, aplicarFiltrosCierre, paginarCierre } from '../lib/cierreFiltros.js';
+import { filtrosParaVista, POR_PAGINA_CIERRE, aplicarFiltrosCierre, paginarCierre } from '../lib/cierreFiltros.js';
 import Notice from '../components/Notice.jsx';
 import Card from '../components/Card.jsx';
 import Stat from '../components/Stat.jsx';
@@ -29,15 +29,20 @@ function CierreInventario({ local }) {
   const [confirmarPendientes, setConfirmarPendientes] = useState(false);
   const [finalizando, setFinalizando] = useState(false);
   const timerRef = useRef(null);
+  const primerEventoRef = useRef(0);
+  const secuenciaRef = useRef(0);
 
   const cargar = useCallback(async () => {
+    const secuencia = ++secuenciaRef.current;
     if (historico) {
       const r = await api(`/api/cierre/informe/${informeId}`);
+      if (secuencia !== secuenciaRef.current) return;
       setDatos(r.datos);
       setExtra({ historico: true, generadoEn: r.generadoEn, cerradoPorId: r.cerradoPorId });
     } else {
       if (!local?.id) { setLoading(false); return; }
       const r = await api(`/api/cierre/vista-previa?localId=${local.id}`);
+      if (secuencia !== secuenciaRef.current) return;
       setDatos(r);
       setExtra({ puedeFinalizar: r.puedeFinalizar, bloqueos: r.bloqueos, requiereConfirmacionNovedades: r.requiereConfirmacionNovedades });
     }
@@ -45,21 +50,45 @@ function CierreInventario({ local }) {
     setLoading(false);
   }, [historico, informeId, local?.id]);
 
-  useEffect(() => { setLoading(true); cargar().catch((e) => { setError(e.message); setLoading(false); }); }, [cargar]);
+  useEffect(() => {
+    setLoading(true);
+    setConfirmarPendientes(false);
+    cargar().catch((e) => { setError(e.message); setLoading(false); });
+  }, [cargar]);
 
   useEffect(() => {
     if (historico) return undefined;
     const handler = (e) => {
       const ev = e.detail;
-      if (!ev || !['escaneo', 'novedad', 'escaneo_eliminado', 'identificacion_codigo', 'sobrante_confirmado', 'sesion', 'zona_finalizada'].includes(ev.tipo)) return;
+      if (!ev || !['escaneo', 'novedad', 'escaneo_eliminado', 'identificacion_codigo', 'sobrante_confirmado', 'sesion', 'zona_finalizada', 'inventario_cerrado'].includes(ev.tipo)) return;
+      const ahora = Date.now();
+      if (!primerEventoRef.current) primerEventoRef.current = ahora;
+      // Debounce con espera máxima: los eventos continuos no reinician
+      // indefinidamente el temporizador ni dejan de actualizar la vista.
       if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => cargar().catch((err) => setError(err.message)), 600);
+      const espera = ev.tipo === 'inventario_cerrado' ? 0 : Math.min(600, Math.max(0, 2500 - (ahora - primerEventoRef.current)));
+      timerRef.current = setTimeout(() => {
+        primerEventoRef.current = 0;
+        cargar().catch((err) => setError(err.message));
+      }, espera);
     };
     window.addEventListener('levis:realtime', handler);
-    return () => { window.removeEventListener('levis:realtime', handler); if (timerRef.current) clearTimeout(timerRef.current); };
+    return () => { window.removeEventListener('levis:realtime', handler); if (timerRef.current) clearTimeout(timerRef.current); primerEventoRef.current = 0; };
   }, [cargar, historico]);
 
   useEffect(() => { setPagina(1); }, [vista, filtro, q, orden]);
+  useEffect(() => { if (vista === 'CODIGO' && filtro === 'MIXTAS') setFiltro('TODOS'); }, [vista, filtro]);
+
+  // Cualquier cambio del informe vigente exige confirmar de nuevo los pendientes.
+  const firmaPendientes = JSON.stringify({
+    inventarioId: datos?.inventario?.id,
+    requiere: extra.requiereConfirmacionNovedades,
+    pen: datos?.novedadesPendientes,
+  });
+  useEffect(() => { setConfirmarPendientes(false); }, [firmaPendientes]);
+
+  const abrirModal = () => { setConfirmarPendientes(false); setError(''); setModalFinalizar(true); };
+  const cerrarModal = () => { setConfirmarPendientes(false); setModalFinalizar(false); };
 
   const finalizar = async () => {
     if (finalizando) return;
@@ -73,10 +102,15 @@ function CierreInventario({ local }) {
           confirmarNovedadesPendientes: confirmarPendientes,
         }),
       });
+      setConfirmarPendientes(false);
       setModalFinalizar(false);
       navigate('/inventarios', { state: { cierreExitoso: datos.inventario.nombre } });
-    } catch (e) { setError(e.message); setModalFinalizar(false); }
-    finally { setFinalizando(false); }
+    } catch (e) {
+      setError(e.message);
+      setConfirmarPendientes(false);
+      setModalFinalizar(false);
+      cargar().catch(() => {});
+    } finally { setFinalizando(false); }
   };
 
   const descargarDefinitivo = async () => {
@@ -106,6 +140,17 @@ function CierreInventario({ local }) {
     return m;
   }, [porCodigo]);
 
+  useEffect(() => {
+    if (vista !== 'REFERENCIA' || !q.trim()) return;
+    const needle = q.trim().toLowerCase();
+    for (const [ref, codigos] of codigosPorRef) {
+      if (codigos.some((c) => String(c.codigoBarras || '').toLowerCase() === needle)) {
+        setRefAbierta(ref);
+        break;
+      }
+    }
+  }, [vista, q, codigosPorRef]);
+
   const filas = useMemo(() => aplicarFiltrosCierre({
     vista, porReferencia, porCodigo, codigosPorRef, filtro, texto: q, orden,
   }), [vista, porReferencia, porCodigo, codigosPorRef, filtro, q, orden]);
@@ -113,7 +158,14 @@ function CierreInventario({ local }) {
   const { totalPaginas, paginaActual, visibles } = paginarCierre(filas, pagina);
   const avisos = datos?.advertencias || [];
   const pen = datos?.novedadesPendientes || {};
-  const cierreFormal = !!datos?.inventario?.fechaCierre || historico || extra.historico;
+  const cierreFormal = !!datos?.inventario?.fechaCierre || datos?.inventario?.estado === 'CERRADO' || historico || extra.historico;
+  const motivosBloqueo = [
+    ...(extra.bloqueos || []),
+    ...(cierreFormal ? ['El inventario ya está cerrado.'] : []),
+  ];
+  const puedeFinalizar = !loading && !!datos?.inventario?.id && !finalizando && !cierreFormal
+    && extra.puedeFinalizar !== false && motivosBloqueo.length === 0;
+  const filtrosVisibles = filtrosParaVista(vista);
 
   return <div className="page-stack">
     <div className="page-heading">
@@ -126,7 +178,7 @@ function CierreInventario({ local }) {
         <button className="btn secondary" onClick={() => navigate(historico ? '/inventarios' : '/comparativo')}><ArrowLeft size={16}/> {historico ? 'Volver al historial' : 'Volver al comparativo'}</button>
         {cierreFormal && <button className="btn primary" data-testid="descargar-comparativo-final" onClick={descargarDefinitivo}><Download size={16}/> Descargar comparativo final</button>}
         {!historico && !cierreFormal && <button className="btn secondary" onClick={() => cargar().catch((e) => setError(e.message))}><RefreshCw size={16}/> Actualizar</button>}
-        {!historico && !cierreFormal && <button className="btn primary" data-testid="finalizar-inventario" onClick={() => setModalFinalizar(true)}><ShieldCheck size={16}/> Finalizar inventario</button>}
+        {!historico && !cierreFormal && <button className="btn primary" data-testid="finalizar-inventario" disabled={!puedeFinalizar} title={motivosBloqueo.join(' ') || undefined} onClick={abrirModal}><ShieldCheck size={16}/> Finalizar inventario</button>}
       </div>
     </div>
 
@@ -176,7 +228,7 @@ function CierreInventario({ local }) {
             <span className="pill gray">Sobrantes: {fmt(res.sobrantes)}</span>
           </div>
           {!historico && !cierreFormal && <p className="muted small" style={{ marginTop: 10 }}>Verifica que no existan lecturas pendientes de envío en los dispositivos de escaneo antes de finalizar.</p>}
-          {extra.bloqueos?.length > 0 && <Notice type="error" message={extra.bloqueos.join(' ')} />}
+          {motivosBloqueo.length > 0 && <Notice type="error" message={motivosBloqueo.join(' ')} />}
         </Card>
 
         <Card>
@@ -188,7 +240,8 @@ function CierreInventario({ local }) {
             </div>
           </div>
           <div className="cierre-filtros">
-            {FILTROS_CIERRE.map((f) => <button key={f.k} type="button" className={`user-chip ${filtro === f.k ? 'active' : ''}`} onClick={() => setFiltro(f.k)} data-testid={`filtro-${f.k.toLowerCase()}`}>{f.label}</button>)}
+            {filtrosVisibles.map((f) => <button key={f.k} type="button" className={`user-chip ${filtro === f.k ? 'active' : ''}`} onClick={() => setFiltro(f.k)} data-testid={`filtro-${f.k.toLowerCase()}`}>{f.label}</button>)}
+            {vista === 'CODIGO' && <span className="muted small">«Diferencias mixtas» aplica únicamente a la vista por referencia.</span>}
           </div>
           <div className="cierre-busqueda">
             <input type="search" placeholder="Buscar código, referencia o descripción…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="buscar-cierre" />
@@ -238,7 +291,7 @@ function CierreInventario({ local }) {
           </div>}
         </Card>
 
-        {modalFinalizar && <div className="mobile-overlay" style={{ display: 'grid', placeItems: 'center', zIndex: 30 }}>
+        {modalFinalizar && <div className="mobile-overlay" data-testid="modal-finalizar" style={{ display: 'grid', placeItems: 'center', zIndex: 30 }}>
           <Card style={{ maxWidth: 520, width: 'calc(100vw - 32px)' }}>
             <h3>Confirmar cierre definitivo</h3>
             <p className="muted">El informe final quedará registrado y se finalizará <b>{datos.inventario.nombre}</b>. No se podrán registrar nuevas lecturas, modificar lecturas existentes, editar identificaciones ni cambiar confirmaciones de sobrantes.</p>
@@ -247,8 +300,8 @@ function CierreInventario({ local }) {
               <span>Confirmo expresamente cerrar con novedades pendientes ({pen.naSinIdentificar} N/A sin identificar, {pen.sobrantesPendientes} sobrantes pendientes, {pen.zonasPendientes} zonas pendientes), conservándolas en el informe final.</span>
             </label>}
             <div className="action-row" style={{ justifyContent: 'flex-end', marginTop: 16 }}>
-              <button className="btn secondary" onClick={() => setModalFinalizar(false)}>Cancelar</button>
-              <button className="btn primary" data-testid="confirmar-finalizar" disabled={finalizando || (extra.requiereConfirmacionNovedades && !confirmarPendientes)} onClick={finalizar}>{finalizando ? <span className="spinner"/> : <ShieldCheck size={16}/>} Finalizar inventario</button>
+              <button className="btn secondary" onClick={cerrarModal}>Cancelar</button>
+              <button className="btn primary" data-testid="confirmar-finalizar" disabled={!puedeFinalizar || finalizando || (extra.requiereConfirmacionNovedades && !confirmarPendientes)} onClick={finalizar}>{finalizando ? <span className="spinner"/> : <ShieldCheck size={16}/>} Finalizar inventario</button>
             </div>
           </Card>
         </div>}

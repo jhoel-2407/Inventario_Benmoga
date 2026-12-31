@@ -5,6 +5,7 @@ import { extraerDefinedNames, reescribirFormulasConDefinedNames } from "../lib/d
 import { colLetter, codeText, codeKeys, safeResult, formulaVLOOKUP } from "../lib/xlsxRefs.js";
 import { leerSpecScan } from "../lib/scanSpec.js";
 import { leerPlantillaLigera } from "../lib/plantillaLigera.js";
+import { comparativoDeInventario } from "./comparativo.service.js";
 
 function errorConEstado(mensaje, status) {
   const error = new Error(mensaje);

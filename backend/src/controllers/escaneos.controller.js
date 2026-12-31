@@ -3,11 +3,16 @@ import { detalleCodigo, detalleUsuarioInventario, detalleUsuarioZona, detalleZon
 
 export async function crear(req, res, next) {
   try {
-    const { codigoBarras } = z.object({
+    const datos = z.object({
       codigoBarras: z.string().trim().min(6).max(64),
+      inventarioId: z.union([z.number().int().positive(), z.string(), z.null()]).optional(),
+      localId: z.union([z.number().int().positive(), z.string(), z.null()]).optional(),
+      zonaId: z.union([z.number().int().positive(), z.string(), z.null()]).optional(),
+      sesionId: z.union([z.number().int().positive(), z.string(), z.null()]).optional(),
+      fechaCaptura: z.string().optional(),
     }).parse(req.body);
 
-    res.status(201).json(await registrarEscaneo(req.usuario, codigoBarras));
+    res.status(201).json(await registrarEscaneo(req.usuario, datos.codigoBarras, datos));
   } catch (error) {
     // El código inexistente devuelve detalles extra para que el lector pueda
     // mostrar una ayuda sin perder el mensaje de error estándar.

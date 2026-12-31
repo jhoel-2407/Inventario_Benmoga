@@ -1,19 +1,12 @@
 import { prisma } from "../lib/prisma.js";
 import { emitirLocal } from "../lib/realtime.js";
+import { bloquearInventariosDelLocal, errorDeEstado } from "../lib/inventarioLock.js";
 import { comparativoDeInventario, estadoDeProducto } from "./comparativo.service.js";
 import { invalidarInventarioCache } from "./escaneos.service.js";
 import { generarReporteExcel } from "./reportes.service.js";
 
 const CONFIRMACION = "SOBRANTE_PROPIO";
-
-function errorConEstado(mensaje, status, extra = {}) {
-  const error = new Error(mensaje);
-  error.status = status;
-  Object.assign(error, extra);
-  return error;
-}
-
-function n(v) { return Number(v) || 0; }
+const n = (v) => Number(v) || 0;
 
 function estadoIdentificacion(f) {
   if (!f.esDesconocido) return "NO APLICA";
@@ -27,28 +20,57 @@ function referenciaEfectiva(f) {
   return String(base || "").trim() || String(f.codigoBarras || "").trim() || "SIN REFERENCIA";
 }
 
-// Consulta agregada de zonas con lecturas por código (una sola pasada,
-// sin N+1 por código de barras).
+// Zonas donde se registraron lecturas, vinculando los escaneos normales al
+// código real del producto del inventario (aunque el lector haya corregido el
+// último dígito) y las novedades a su código leído. Una sola consulta.
 async function zonasPorCodigo(client, inventarioId) {
   const filas = await client.$queryRaw`
-    SELECT codigoLeido,
-           GROUP_CONCAT(DISTINCT z.numero ORDER BY z.numero SEPARATOR ', ') AS zonas
+    SELECT codigoBarras,
+           GROUP_CONCAT(DISTINCT numero ORDER BY numero SEPARATOR ', ') AS zonas
     FROM (
-      SELECT codigoLeido, zonaId FROM Escaneo WHERE inventarioId = ${inventarioId}
+      SELECT p.codigoBarras AS codigoBarras, z.numero
+      FROM Escaneo e
+      JOIN InventarioProducto ip ON ip.id = e.inventarioProductoId
+      JOIN Producto p ON p.id = ip.productoId
+      JOIN Zona z ON z.id = e.zonaId
+      WHERE e.inventarioId = ${inventarioId}
       UNION ALL
-      SELECT codigoLeido, zonaId FROM EscaneoNovedad WHERE inventarioId = ${inventarioId}
+      SELECT n.codigoLeido AS codigoBarras, z.numero
+      FROM EscaneoNovedad n
+      JOIN Zona z ON z.id = n.zonaId
+      WHERE n.inventarioId = ${inventarioId}
     ) l
-    JOIN Zona z ON z.id = l.zonaId
-    GROUP BY codigoLeido
+    GROUP BY codigoBarras
   `;
   const mapa = new Map();
-  for (const r of filas) mapa.set(String(r.codigoLeido), String(r.zonas || ""));
+  for (const r of filas) mapa.set(String(r.codigoBarras), String(r.zonas || ""));
   return mapa;
 }
 
-// Construye el informe completo a partir de los datos reales del inventario.
-// Reutiliza comparativoDeInventario y resumirComparativoPorReferencia para no
-// duplicar reglas de pertenencia, identificación ni existencia/contado.
+// Criterio único de zonas y sesiones del inventario: zonas propias del
+// inventario + zonas compartidas del mismo local (inventarioId = null).
+function filtroZonasDelInventario(inventarioId, localId) {
+  return {
+    localId,
+    OR: [{ inventarioId }, { inventarioId: null }],
+  };
+}
+
+function estadoZona(z, fechaInventario, inventarioId) {
+  const activas = (z.sesiones || []).filter((s) => s.estado === "ACTIVA").length;
+  if (activas > 0) return "EN CONTEO";
+  const terminada = (z.sesiones || []).some((s) => {
+    if (s.estado !== "FINALIZADA") return false;
+    // Las zonas propias pertenecen a este inventario; en zonas compartidas,
+    // solo cuenta una finalización posterior al inicio del inventario actual.
+    if (z.inventarioId === inventarioId) return true;
+    return s.fin && new Date(s.fin) >= new Date(fechaInventario);
+  });
+  return terminada ? "TERMINADA" : "PENDIENTE";
+}
+
+// Construye el informe completo usando EXCLUSIVAMENTE el cliente recibido
+// (en el cierre definitivo, el cliente transaccional `tx`).
 export async function construirInformeCierre(client = prisma, inventarioId) {
   const inv = await client.inventario.findUnique({
     where: { id: inventarioId },
@@ -58,25 +80,25 @@ export async function construirInformeCierre(client = prisma, inventarioId) {
       cerradoPor: { select: { id: true, nombre: true } },
     },
   });
-  if (!inv) throw errorConEstado("Inventario no encontrado.", 404);
+  if (!inv) throw errorDeEstado("Inventario no encontrado.", 404);
 
   const [filas, confirmaciones, zonasLectura, zonas, sesionesActivas] = await Promise.all([
-    comparativoDeInventario(inventarioId),
+    comparativoDeInventario(inventarioId, client),
     client.clasificacionCodigo.findMany({
       where: { inventarioId, clasificacion: CONFIRMACION },
       select: { codigoBarras: true, cantidad: true },
     }),
     zonasPorCodigo(client, inventarioId),
     client.zona.findMany({
-      where: { localId: inv.localId, OR: [{ inventarioId }, { inventarioId: null }] },
+      where: filtroZonasDelInventario(inventarioId, inv.localId),
       select: {
-        id: true, numero: true, nombre: true, tipo: true, activa: true,
-        sesiones: { select: { estado: true } },
+        id: true, numero: true, nombre: true, tipo: true, activa: true, inventarioId: true,
+        sesiones: { select: { estado: true, inicio: true, fin: true } },
       },
       orderBy: { numero: "asc" },
     }),
     client.sesionZona.count({
-      where: { estado: "ACTIVA", zona: { inventarioId } },
+      where: { estado: "ACTIVA", zona: filtroZonasDelInventario(inventarioId, inv.localId) },
     }),
   ]);
 
@@ -90,6 +112,9 @@ export async function construirInformeCierre(client = prisma, inventarioId) {
   const codigosConLecturas = new Set(
     filas.filter((f) => n(f.contado) > 0).map((f) => String(f.codigoBarras)),
   );
+  const naSinIdentificar = new Set(
+    filas.filter((f) => f.esDesconocido && !f.identificado).map((f) => String(f.codigoBarras)),
+  );
 
   const advertencias = [];
   const porCodigo = [];
@@ -100,7 +125,7 @@ export async function construirInformeCierre(client = prisma, inventarioId) {
   let sobrantesConfirmados = 0;
   let sobrantesPendientes = 0;
   let naIdentificados = 0;
-  let naSinIdentificar = 0;
+  let naSinIdentificarCount = 0;
   let unidadesNaIdentificados = 0;
   let unidadesNaSinIdentificar = 0;
 
@@ -111,8 +136,10 @@ export async function construirInformeCierre(client = prisma, inventarioId) {
     const faltante = Math.max(existencia - contado, 0);
     const sobrante = Math.max(contado - existencia, 0);
     const confirmado = confirmadoPorCodigo.get(codigoBarras) || 0;
-    const confirmadoValido = Math.min(confirmado, sobrante);
-    const pendiente = Math.max(sobrante - confirmado, 0);
+    const esNaSinIdentificar = naSinIdentificar.has(codigoBarras);
+    // Un N/A sin identificar nunca se considera sobrante verdadero confirmado.
+    const confirmadoValido = esNaSinIdentificar ? 0 : Math.min(confirmado, sobrante);
+    const pendiente = Math.max(sobrante - confirmadoValido, 0);
     const estadoCuantitativo = estadoDeProducto(contado, existencia);
     const estadoIdent = estadoIdentificacion(f);
 
@@ -128,20 +155,21 @@ export async function construirInformeCierre(client = prisma, inventarioId) {
         naIdentificados += 1;
         unidadesNaIdentificados += contado;
       } else {
-        naSinIdentificar += 1;
+        naSinIdentificarCount += 1;
         unidadesNaSinIdentificar += contado;
       }
     }
 
-    if (confirmado > 0) {
-      if (!codigosConLecturas.has(codigoBarras)) {
-        advertencias.push({ tipo: "sin_lecturas", codigoBarras, confirmado, disponibles: 0 });
-      } else if (confirmado > sobrante) {
-        advertencias.push({
-          tipo: "exceso_confirmado", codigoBarras, confirmado,
-          disponibles: sobrante, exceso: confirmado - sobrante,
-        });
-      }
+    // Exceso sobre sobrantes detectados (solo si hay lecturas; las
+    // confirmaciones sin lecturas se reportan una única vez más abajo).
+    if (confirmado > 0 && codigosConLecturas.has(codigoBarras) && !esNaSinIdentificar && confirmado > sobrante) {
+      advertencias.push({
+        tipo: "exceso_confirmado",
+        codigoBarras,
+        confirmado,
+        disponibles: sobrante,
+        exceso: confirmado - sobrante,
+      });
     }
 
     porCodigo.push({
@@ -170,21 +198,26 @@ export async function construirInformeCierre(client = prisma, inventarioId) {
     });
   }
 
-  // Confirmaciones de códigos que ya no aparecen en el comparativo (sin
-  // lecturas ni maestra en este inventario) se advierten sin eliminarlas.
+  // Una sola advertencia por código y tipo: sin lecturas o N/A sin identificar.
   for (const [codigoBarras, confirmado] of confirmadoPorCodigo) {
-    if (confirmado > 0 && !codigosConLecturas.has(codigoBarras)) {
+    if (confirmado <= 0) continue;
+    if (!codigosConLecturas.has(codigoBarras)) {
       advertencias.push({ tipo: "sin_lecturas", codigoBarras, confirmado, disponibles: 0 });
+    } else if (naSinIdentificar.has(codigoBarras)) {
+      advertencias.push({ tipo: "na_sin_identificar", codigoBarras, confirmado, disponibles: 0 });
     }
   }
 
+  // Agrupar TODOS los códigos de cada referencia (incluidos los exactos)
+  // para que los totales de existencia/conteo sean completos, y mostrar
+  // únicamente las referencias con diferencias individuales.
   const porReferenciaMap = new Map();
   for (const c of porCodigo) {
-    if (c.faltante === 0 && c.sobrante === 0) continue;
     const r = porReferenciaMap.get(c.referencia) || {
       referencia: c.referencia,
       descripcion: c.descripcion,
       codigos: 0,
+      codigosAfectados: 0,
       existencia: 0,
       contado: 0,
       faltantes: 0,
@@ -199,11 +232,13 @@ export async function construirInformeCierre(client = prisma, inventarioId) {
     r.sobrantes += c.sobrante;
     r.sobrantesConfirmados += c.sobrantesConfirmados;
     r.sobrantesPendientes += c.sobrantesPendientes;
+    if (c.faltante > 0 || c.sobrante > 0) r.codigosAfectados += 1;
     if (!r.descripcion && c.descripcion) r.descripcion = c.descripcion;
     porReferenciaMap.set(c.referencia, r);
   }
 
   const porReferencia = [...porReferenciaMap.values()]
+    .filter((r) => r.faltantes > 0 || r.sobrantes > 0)
     .map((r) => {
       let estado = "OK";
       if (r.faltantes > 0 && r.sobrantes > 0) estado = "DIFERENCIAS MIXTAS";
@@ -213,11 +248,15 @@ export async function construirInformeCierre(client = prisma, inventarioId) {
     })
     .sort((a, b) => a.referencia.localeCompare(b.referencia));
 
-  const detalleZonas = zonas.map((z) => {
-    const activas = z.sesiones.filter((s) => s.estado === "ACTIVA").length;
-    const estado = activas > 0 ? "EN CONTEO" : z.sesiones.length > 0 ? "TERMINADA" : "PENDIENTE";
-    return { id: z.id, numero: z.numero, nombre: z.nombre || "", tipo: z.tipo, activa: z.activa, estado, sesionesActivas: activas };
-  });
+  const detalleZonas = zonas.map((z) => ({
+    id: z.id,
+    numero: z.numero,
+    nombre: z.nombre || "",
+    tipo: z.tipo,
+    activa: z.activa,
+    estado: estadoZona(z, inv.fechaInventario, inv.id),
+    sesionesActivas: (z.sesiones || []).filter((s) => s.estado === "ACTIVA").length,
+  }));
   const zonasResumen = {
     terminadas: detalleZonas.filter((z) => z.estado === "TERMINADA").length,
     pendientes: detalleZonas.filter((z) => z.estado === "PENDIENTE").length,
@@ -228,7 +267,7 @@ export async function construirInformeCierre(client = prisma, inventarioId) {
 
   const codigosAfectados = porCodigo.filter((c) => c.faltante > 0 || c.sobrante > 0).length;
   const novedadesPendientes = {
-    naSinIdentificar,
+    naSinIdentificar: naSinIdentificarCount,
     unidadesNaSinIdentificar,
     sobrantesPendientes,
     zonasPendientes: zonasResumen.pendientes,
@@ -244,6 +283,7 @@ export async function construirInformeCierre(client = prisma, inventarioId) {
       fechaInventario: inv.fechaInventario,
       estado: inv.estado,
       fechaCierre: inv.fechaCierre || null,
+      cerradoPorId: inv.cerradoPorId || null,
       cerradoPor: inv.cerradoPor || null,
       creadoPor: inv.creadoPor,
     },
@@ -259,7 +299,7 @@ export async function construirInformeCierre(client = prisma, inventarioId) {
       referenciasAfectadas: porReferencia.length,
       codigosAfectados,
       naIdentificados,
-      naSinIdentificar,
+      naSinIdentificar: naSinIdentificarCount,
       unidadesNaIdentificados,
       unidadesNaSinIdentificar,
     },
@@ -273,16 +313,16 @@ export async function construirInformeCierre(client = prisma, inventarioId) {
 
 export async function vistaPreviaCierre(usuario, localIdParam) {
   const localId = Number(localIdParam);
-  if (usuario?.rol !== "ADMINISTRADORA") throw errorConEstado("Sin permisos.", 403);
-  if (!Number.isInteger(localId) || localId <= 0) throw errorConEstado("localId invalido.", 400);
+  if (usuario?.rol !== "ADMINISTRADORA") throw errorDeEstado("Sin permisos.", 403);
+  if (!Number.isInteger(localId) || localId <= 0) throw errorDeEstado("localId invalido.", 400);
   const local = await prisma.local.findUnique({ where: { id: localId }, select: { id: true, nombre: true } });
-  if (!local) throw errorConEstado("Local no encontrado.", 404);
+  if (!local) throw errorDeEstado("Local no encontrado.", 404);
   const inv = await prisma.inventario.findFirst({
     where: { estado: "ACTIVO", localId },
     orderBy: { fechaInventario: "desc" },
     select: { id: true },
   });
-  if (!inv) throw errorConEstado("No hay inventario activo en esta tienda.", 404);
+  if (!inv) throw errorDeEstado("No hay inventario activo en esta tienda.", 404);
   const datos = await construirInformeCierre(prisma, inv.id);
   const pendientes = datos.novedadesPendientes;
   const bloqueos = [];
@@ -299,29 +339,29 @@ export async function vistaPreviaCierre(usuario, localIdParam) {
   };
 }
 
-// Cierre definitivo: transaccional, idempotente en la lectura y protegido
-// frente a concurrencia mediante bloqueo de fila sobre el Inventario.
+// Cierre definitivo: transaccional, atómico y protegido por bloqueo de fila.
+// El snapshot se construye DESPUÉS de marcar el estado, fecha y responsable,
+// dentro de la misma transacción, para que el historial sea exacto.
 export async function finalizarInventario(usuario, inventarioIdParam, localIdParam, forzarNovedades = false) {
-  if (usuario?.rol !== "ADMINISTRADORA") throw errorConEstado("Sin permisos.", 403);
+  if (usuario?.rol !== "ADMINISTRADORA") throw errorDeEstado("Sin permisos.", 403);
   const inventarioId = Number(inventarioIdParam);
   const localId = Number(localIdParam);
-  if (!Number.isInteger(inventarioId) || inventarioId <= 0) throw errorConEstado("inventarioId invalido.", 400);
-  if (!Number.isInteger(localId) || localId <= 0) throw errorConEstado("localId invalido.", 400);
+  if (!Number.isInteger(inventarioId) || inventarioId <= 0) throw errorDeEstado("inventarioId invalido.", 400);
+  if (!Number.isInteger(localId) || localId <= 0) throw errorDeEstado("localId invalido.", 400);
 
   const resultado = await prisma.$transaction(async (tx) => {
-    const filas = await tx.$queryRaw`
-      SELECT id, localId, estado FROM Inventario WHERE id = ${inventarioId} FOR UPDATE
-    `;
-    if (!filas.length) throw errorConEstado("Inventario no encontrado.", 404);
-    const actual = filas[0];
-    if (n(actual.localId) !== localId) {
-      throw errorConEstado("El inventario no pertenece a la tienda seleccionada.", 403);
+    // 1. Bloqueo determinista de todos los inventarios del local + validaciones,
+    //    todo dentro de la transacción. Así una activación, reinicio o actualización
+    //    de maestra concurrente no puede ejecutarse durante el cierre.
+    const filasLocal = await bloquearInventariosDelLocal(tx, localId);
+    const invBloqueado = filasLocal.find((f) => f.id === inventarioId);
+    if (!invBloqueado) throw errorDeEstado("El inventario no pertenece a la tienda seleccionada.", 403);
+    if (invBloqueado.estado !== "ACTIVO") {
+      throw errorDeEstado("El inventario no está activo o ya fue cerrado.", 409);
     }
-    if (actual.estado !== "ACTIVO") {
-      throw errorConEstado("El inventario no está activo o ya fue cerrado.", 409);
-    }
+
     const existente = await tx.informeCierre.findUnique({ where: { inventarioId } });
-    if (existente) throw errorConEstado("Este inventario ya tiene un cierre formal.", 409);
+    if (existente) throw errorDeEstado("Este inventario ya tiene un cierre formal.", 409);
 
     const activoActual = await tx.inventario.findFirst({
       where: { estado: "ACTIVO", localId },
@@ -329,38 +369,59 @@ export async function finalizarInventario(usuario, inventarioIdParam, localIdPar
       select: { id: true },
     });
     if (!activoActual || activoActual.id !== inventarioId) {
-      throw errorConEstado("El inventario ya no es el activo de la tienda.", 409);
+      throw errorDeEstado("El inventario ya no es el activo de la tienda.", 409);
     }
 
     const sesiones = await tx.sesionZona.count({
-      where: { estado: "ACTIVA", zona: { inventarioId } },
+      where: { estado: "ACTIVA", zona: filtroZonasDelInventario(inventarioId, localId) },
     });
     if (sesiones > 0) {
-      throw errorConEstado("Hay sesiones de conteo activas. Finalízalas antes de cerrar.", 409);
+      throw errorDeEstado("Hay sesiones de conteo activas. Finalízalas antes de cerrar.", 409);
     }
 
-    const datos = await construirInformeCierre(tx, inventarioId);
-    if (datos.advertencias.length > 0) {
-      throw errorConEstado("Hay confirmaciones de sobrantes inconsistentes. Revísalas en el comparativo antes de cerrar.", 409);
+    // 2. Validar inconsistencias y novedades pendientes sobre datos actuales.
+    const pre = await construirInformeCierre(tx, inventarioId);
+    if (pre.advertencias.length > 0) {
+      throw errorDeEstado("Hay confirmaciones de sobrantes inconsistentes. Revísalas en el comparativo antes de cerrar.", 409);
     }
-    const pen = datos.novedadesPendientes;
+    const pen = pre.novedadesPendientes;
     if (!forzarNovedades && (pen.naSinIdentificar > 0 || pen.sobrantesPendientes > 0 || pen.zonasPendientes > 0)) {
-      throw errorConEstado("Existen novedades pendientes de revisión. Confirma expresamente para cerrar con pendientes.", 409, { requiereConfirmacionNovedades: true });
+      throw errorDeEstado("Existen novedades pendientes de revisión. Confirma expresamente para cerrar con pendientes.", 409, { requiereConfirmacionNovedades: true });
     }
 
+    // 3. Una única fecha definitiva y el administrador autenticado real.
+    const fechaCierre = new Date();
+    const responsable = await tx.usuario.findUnique({
+      where: { id: usuario.id },
+      select: { id: true, nombre: true },
+    });
+    if (!responsable) throw errorDeEstado("Usuario responsable no encontrado.", 404);
+
+    // 4. Actualizar inventario ANTES de construir el snapshot definitivo.
+    const upd = await tx.inventario.updateMany({
+      where: { id: inventarioId, estado: "ACTIVO" },
+      data: { estado: "CERRADO", fechaCierre, cerradoPorId: responsable.id },
+    });
+    if (upd.count !== 1) throw errorDeEstado("El inventario cambió de estado durante el cierre.", 409);
+
+    // 5. Snapshot con estado CERRADO, fecha, responsable y fecha original.
+    const datos = await construirInformeCierre(tx, inventarioId);
+    datos.generadoEn = fechaCierre.toISOString();
+    datos.inventario.fechaCierre = fechaCierre.toISOString();
+    datos.inventario.estado = "CERRADO";
+    datos.inventario.cerradoPorId = responsable.id;
+    datos.inventario.cerradoPor = responsable;
+
+    // 6. Guardar informe y actualizar inventario de forma atómica.
     const informe = await tx.informeCierre.create({
       data: {
         inventarioId,
-        localId,
-        cerradoPorId: usuario.id,
+        localId: invBloqueado.localId,
+        cerradoPorId: responsable.id,
+        generadoEn: fechaCierre,
         datos,
       },
     });
-    const upd = await tx.inventario.updateMany({
-      where: { id: inventarioId, estado: "ACTIVO" },
-      data: { estado: "CERRADO", fechaCierre: new Date(), cerradoPorId: usuario.id },
-    });
-    if (upd.count !== 1) throw errorConEstado("El inventario cambió de estado durante el cierre.", 409);
     return informe;
   });
 
@@ -382,9 +443,9 @@ export async function finalizarInventario(usuario, inventarioIdParam, localIdPar
 
 export async function obtenerInformeCierre(inventarioIdParam) {
   const inventarioId = Number(inventarioIdParam);
-  if (!Number.isInteger(inventarioId) || inventarioId <= 0) throw errorConEstado("inventarioId invalido.", 400);
+  if (!Number.isInteger(inventarioId) || inventarioId <= 0) throw errorDeEstado("inventarioId invalido.", 400);
   const informe = await prisma.informeCierre.findUnique({ where: { inventarioId } });
-  if (!informe) throw errorConEstado("Este inventario no tiene informe de cierre formal.", 404);
+  if (!informe) throw errorDeEstado("Este inventario no tiene informe de cierre formal.", 404);
   return {
     informeId: informe.id,
     inventarioId: informe.inventarioId,
@@ -427,9 +488,7 @@ function agregarHojasCierre(wb, datos, informe) {
     hoja.height = 26;
     hoja.views = [{ state: "frozen", ySplit: 1 }];
     hoja.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: columnas.length } };
-    columnas.forEach((_, i) => {
-      hoja.getColumn(i + 1).width = 16;
-    });
+    columnas.forEach((_, i) => { hoja.getColumn(i + 1).width = 16; });
   };
   const estiloCantidad = (celda, color) => {
     celda.alignment = { horizontal: "right" };
@@ -450,9 +509,9 @@ function agregarHojasCierre(wb, datos, informe) {
     ["Tienda", datos.tienda.nombre],
     ["Inventario", `${datos.inventario.nombre} (ID ${datos.inventario.id})`],
     ["Fecha original del inventario", new Date(datos.inventario.fechaInventario).toLocaleString("es-CO")],
-    ["Fecha y hora de cierre", informe.generadoEn ? new Date(informe.generadoEn).toLocaleString("es-CO") : ""],
+    ["Fecha y hora de cierre", new Date(informe.generadoEn || datos.inventario.fechaCierre).toLocaleString("es-CO")],
     ["Administrador responsable", datos.inventario.cerradoPor?.nombre || ""],
-    ["Estado del inventario", "CERRADO"],
+    ["Estado del inventario", datos.inventario.estado],
     ["Unidades en maestra", r.unidadesMaestra],
     ["Unidades escaneadas", r.unidadesEscaneadas],
     ["Diferencia neta", r.diferenciaNeta],
@@ -477,21 +536,30 @@ function agregarHojasCierre(wb, datos, informe) {
     if (typeof v === "number") f.getCell(2).alignment = { horizontal: "right" };
   }
 
-  // 2. Por referencia
+  // 2. Por referencia (totales calculados solo desde las referencias mostradas)
   const s2 = wb.addWorksheet("Por referencia");
-  encabezado(s2, ["Referencia", "Descripción", "Códigos afectados", "Existencia", "Conteo físico",
+  encabezado(s2, ["Referencia", "Descripción", "Códigos asociados", "Códigos afectados", "Existencia", "Conteo físico",
     "Unidades faltantes", "Unidades sobrantes", "Sobrantes confirmados", "Sobrantes pendientes", "Diferencia neta", "Estado"]);
   s2.getColumn(2).width = 34;
+  const tot = { codigos: 0, afectados: 0, existencia: 0, contado: 0, faltantes: 0, sobrantes: 0, confirmados: 0, pendientes: 0 };
   for (const x of datos.porReferencia) {
-    const f = s2.addRow([x.referencia, x.descripcion, x.codigos, x.existencia, x.contado,
+    const f = s2.addRow([x.referencia, x.descripcion, x.codigos, x.codigosAfectados, x.existencia, x.contado,
       x.faltantes, x.sobrantes, x.sobrantesConfirmados, x.sobrantesPendientes, x.diferenciaNeta, x.estado]);
-    for (let c = 3; c <= 10; c++) f.getCell(c).numFmt = "0";
-    if (x.faltantes) estiloCantidad(f.getCell(6), ROJO);
-    if (x.sobrantes) estiloCantidad(f.getCell(7), NARANJA);
-    if (x.sobrantesConfirmados) estiloCantidad(f.getCell(8), VERDE);
+    for (let c = 3; c <= 11; c++) f.getCell(c).numFmt = "0";
+    if (x.faltantes) estiloCantidad(f.getCell(7), ROJO);
+    if (x.sobrantes) estiloCantidad(f.getCell(8), NARANJA);
+    if (x.sobrantesConfirmados) estiloCantidad(f.getCell(9), VERDE);
+    tot.codigos += x.codigos;
+    tot.afectados += x.codigosAfectados;
+    tot.existencia += x.existencia;
+    tot.contado += x.contado;
+    tot.faltantes += x.faltantes;
+    tot.sobrantes += x.sobrantes;
+    tot.confirmados += x.sobrantesConfirmados;
+    tot.pendientes += x.sobrantesPendientes;
   }
-  const totRef = s2.addRow(["TOTAL", "", r.codigosAfectados, r.unidadesMaestra, r.unidadesEscaneadas,
-    r.faltantes, r.sobrantes, r.sobrantesConfirmados, r.sobrantesPendientes, r.diferenciaNeta, ""]);
+  const totRef = s2.addRow(["TOTAL DE REFERENCIAS AFECTADAS", "", tot.codigos, tot.afectados, tot.existencia, tot.contado,
+    tot.faltantes, tot.sobrantes, tot.confirmados, tot.pendientes, tot.contado - tot.existencia, ""]);
   totRef.font = { bold: true };
 
   // 3. Faltantes

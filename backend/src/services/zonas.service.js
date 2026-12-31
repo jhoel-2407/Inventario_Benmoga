@@ -1,5 +1,15 @@
 import { prisma } from "../lib/prisma.js";
 import { emitirAdministradoras, emitirLocal } from "../lib/realtime.js";
+import { bloquearInventariosDelLocal } from "../lib/inventarioLock.js";
+
+// Criterio único de zonas del inventario: propias + compartidas del mismo local
+// (inventarioId = null). Se usa también en cierre.service.js.
+function filtroZonasDelInventario(inventarioId, localId) {
+  return {
+    localId,
+    OR: [{ inventarioId }, { inventarioId: null }],
+  };
+}
 
 function errorConEstado(mensaje, status) {
   const error = new Error(mensaje);
@@ -50,14 +60,11 @@ export async function listarZonas(localIdParam) {
     select: { id: true },
   });
 
-  const whereZona = { localId, activa: true };
-  if (inventarioActivo) {
-    whereZona.inventarioId = inventarioActivo.id;
-  } else {
-    // Sin inventario activo: no se muestran zonas (las legacy con inventarioId
-    // null no se mezclan para que no aparezcan zonas "huérfanas").
-    whereZona.id = -1;
-  }
+  // Mismo criterio que cierre.service.js y obtenerActividadZonas: zonas propias
+  // del inventario activo + zonas compartidas del local (inventarioId = null).
+  const whereZona = inventarioActivo
+    ? { activa: true, ...filtroZonasDelInventario(inventarioActivo.id, localId) }
+    : { localId, id: -1 };
 
   const [zonas, local] = await Promise.all([
     prisma.zona.findMany({ where: whereZona, orderBy: [{ tipo: "asc" }, { numero: "asc" }] }),
@@ -84,15 +91,25 @@ export async function obtenerActividadZonas(localIdParam) {
   const filtroEscaneo = inventarioId
     ? { zona: { localId }, inventarioId }
     : { zona: { localId }, id: -1 };
+  const filtroZonas = inventarioId
+    ? filtroZonasDelInventario(inventarioId, localId)
+    : { localId, id: -1 };
+  // En zonas compartidas (inventarioId = null), solo cuentan sesiones del
+  // inventario actual; las finalizadas antiguas no prueban que se terminó ahora.
+  const filtroHistorial = inventarioId
+    ? {
+        OR: [
+          { zona: { localId, inventarioId } },
+          { zona: { localId, inventarioId: null }, inicio: { gte: desdeFecha } },
+        ],
+      }
+    : { id: -1 };
 
   const [sesiones, agrupado, zonas, historial, rangosMin, rangosMax, unicosZona] = await Promise.all([
     prisma.sesionZona.findMany({
       where: {
         estado: "ACTIVA",
-        zona: {
-          localId,
-          ...(inventarioId ? { inventarioId } : { id: -1 }),
-        },
+        zona: filtroZonas,
       },
       include: {
         zona: { select: { id: true, numero: true, nombre: true } },
@@ -109,9 +126,8 @@ export async function obtenerActividadZonas(localIdParam) {
     }),
     prisma.zona.findMany({
       where: {
-        localId,
         activa: true,
-        ...(inventarioId ? { inventarioId } : { id: -1 }),
+        ...filtroZonas,
       },
       orderBy: [{ tipo: "asc" }, { numero: "asc" }],
       select: { id: true, numero: true, nombre: true, tipo: true },
@@ -119,10 +135,7 @@ export async function obtenerActividadZonas(localIdParam) {
     // Historial de sesiones por zona: sirve para saber si una zona ya se cerró
     // (FINALIZADA) o si está abierta ahora (ACTIVA).
     prisma.sesionZona.findMany({
-      where: {
-        zona: { localId },
-        ...(desdeFecha ? { inicio: { gte: desdeFecha } } : {}),
-      },
+      where: filtroHistorial,
       select: { zonaId: true, estado: true },
     }),
     // Primeras y últimas lecturas por zona: se resuelve en dos pasos para no
@@ -255,17 +268,16 @@ export async function obtenerActividadZonas(localIdParam) {
 }
 
 export async function crearZona(data) {
-  // Asocia la zona al inventario activo del local (si lo hay), para que cada
-  // inventario conserve su propia configuración de zonas.
-  if (!data.inventarioId) {
-    const inv = await prisma.inventario.findFirst({
-      where: { estado: "ACTIVO", localId: data.localId },
-      orderBy: { fechaInventario: "desc" },
-      select: { id: true },
-    });
-    if (inv) data = { ...data, inventarioId: inv.id };
-  }
-  return prisma.zona.create({ data });
+  // Asocia la zona al inventario activo del local (si lo hay) bajo el mismo
+  // bloqueo del cierre, para no asociarla a un inventario que se cierra en vuelo.
+  return prisma.$transaction(async (tx) => {
+    const filas = await bloquearInventariosDelLocal(tx, data.localId);
+    const activo = filas
+      .filter((f) => f.estado === "ACTIVO")
+      .sort((a, b) => new Date(b.fechaInventario) - new Date(a.fechaInventario))[0];
+    const inventarioId = data.inventarioId || activo?.id || null;
+    return tx.zona.create({ data: { ...data, inventarioId } });
+  });
 }
 
 // Alta por lote: crea las zonas de un rango de números de una sola vez.
@@ -275,25 +287,24 @@ export async function crearZonasLote({ localId, desde, hasta, prefijo, tipo, inv
   if (hasta - desde > 2000)
     throw errorConEstado("El rango es demasiado grande (máximo 2001 zonas).", 400);
 
-  if (!inventarioId) {
-    const inv = await prisma.inventario.findFirst({
-      where: { estado: "ACTIVO", localId },
-      orderBy: { fechaInventario: "desc" },
-      select: { id: true },
-    });
-    if (inv) inventarioId = inv.id;
-  }
+  const resultado = await prisma.$transaction(async (tx) => {
+    const filas = await bloquearInventariosDelLocal(tx, localId);
+    const activo = filas
+      .filter((f) => f.estado === "ACTIVO")
+      .sort((a, b) => new Date(b.fechaInventario) - new Date(a.fechaInventario))[0];
+    const invId = inventarioId || activo?.id || null;
 
-  const data = [];
-  for (let n = desde; n <= hasta; n++)
-    data.push({
-      localId,
-      inventarioId: inventarioId || null,
-      numero: n,
-      nombre: prefijo ? `${prefijo} ${n}` : null,
-      tipo: tipo || "PDV",
-    });
-  const resultado = await prisma.zona.createMany({ data, skipDuplicates: true });
+    const data = [];
+    for (let n = desde; n <= hasta; n++)
+      data.push({
+        localId,
+        inventarioId: invId,
+        numero: n,
+        nombre: prefijo ? `${prefijo} ${n}` : null,
+        tipo: tipo || "PDV",
+      });
+    return tx.zona.createMany({ data, skipDuplicates: true });
+  });
 
   return {
     mensaje: `${resultado.count} zonas creadas (${tipo || "PDV"}).`,
@@ -329,16 +340,19 @@ export async function seleccionarZona(usuario, zonaId) {
   const zona = await prisma.zona.findFirst({ where: { id: zonaId, activa: true } });
   if (!zona) throw errorConEstado("Zona no encontrada o inactiva.", 404);
 
-  // La zona debe pertenecer a un local que tenga su inventario activo.
-  const inventario = await prisma.inventario.findFirst({
-    where: { estado: "ACTIVO", localId: zona.localId },
-    orderBy: { fechaInventario: "desc" },
-  });
-  if (!inventario)
-    throw errorConEstado("El local de esta zona no tiene un inventario activo.", 409);
-
   const sesion = await conReintentos(() =>
     prisma.$transaction(async (tx) => {
+      // Bloqueo determinista + validación de ACTIVO dentro de la transacción:
+      // impide abrir sesiones durante o después del cierre del inventario.
+      const filas = await bloquearInventariosDelLocal(tx, zona.localId);
+      const inventario = filas
+        .filter((f) => f.estado === "ACTIVO")
+        .sort((a, b) => new Date(b.fechaInventario) - new Date(a.fechaInventario))[0];
+      if (!inventario)
+        throw errorConEstado("El local de esta zona no tiene un inventario activo.", 409);
+      if (zona.inventarioId !== null && Number(zona.inventarioId) !== inventario.id)
+        throw errorConEstado("La zona no pertenece al inventario activo.", 409);
+
       // Se finalizan las sesiones activas por su id (clave primaria) para no
       // bloquear rangos del índice [usuarioId, estado] y evitar deadlocks entre
       // empleados que eligen zona al mismo tiempo.
@@ -378,9 +392,13 @@ export async function finalizarZona(usuario) {
   }
 
   const fin = new Date();
-  await prisma.sesionZona.update({
-    where: { id: sesion.id },
-    data: { estado: "FINALIZADA", fin },
+  await prisma.$transaction(async (tx) => {
+    // Serializa con un cierre concurrente sin impedir cerrar una sesión abierta.
+    await bloquearInventariosDelLocal(tx, sesion.zona.localId);
+    await tx.sesionZona.update({
+      where: { id: sesion.id },
+      data: { estado: "FINALIZADA", fin },
+    });
   });
 
   const stats = await prisma.escaneo.aggregate({

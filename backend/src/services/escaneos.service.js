@@ -1,6 +1,7 @@
 import { prisma } from "../lib/prisma.js";
 import { emitirLocal } from "../lib/realtime.js";
 import { descriptoresDeInventarioProducto } from "../lib/descriptores.js";
+import { bloquearInventario } from "../lib/inventarioLock.js";
 
 // Caché del inventario activo por local. El inventario cambia muy pocas veces
 // (solo cuando la administradora activa uno nuevo), así que guardarlo 30 s en
@@ -40,20 +41,33 @@ function errorConEstado(mensaje, status, extra = {}) {
   return error;
 }
 
+// Fecha original de captura de una lectura offline (si es válida y pertenece
+// al inventario). No se inventan fechas ni se aceptan fechas futuras.
+function fechaDeCaptura(origen) {
+  if (!origen?.fechaCaptura) return undefined;
+  const fecha = new Date(origen.fechaCaptura);
+  if (Number.isNaN(fecha.getTime())) throw errorConEstado("fechaCaptura inválida.", 400);
+  if (fecha.getTime() > Date.now() + 5 * 60 * 1000) {
+    throw errorConEstado("fechaCaptura no puede ser futura.", 400);
+  }
+  return fecha;
+}
+
 // Bloquea la fila del inventario y verifica dentro de la transacción que sigue
 // ACTIVO antes de escribir la lectura. Evita que un escaneo en vuelo se registre
 // después del cierre formal o en un inventario distinto que se active después.
 async function conInventarioActivo(inventarioId, localId, operacion) {
   return prisma.$transaction(async (tx) => {
-    const filas = await tx.$queryRaw`
-      SELECT id FROM Inventario WHERE id = ${inventarioId} AND localId = ${localId} AND estado = 'ACTIVO' FOR UPDATE
-    `;
-    if (!filas.length) throw errorConEstado("El inventario fue cerrado. No se pueden registrar nuevas lecturas.", 409);
-    return operacion(tx);
+    const inv = await bloquearInventario(tx, inventarioId, {
+      localId,
+      estadoRequerido: "ACTIVO",
+      mensajeBloqueo: "El inventario fue cerrado. No se pueden registrar nuevas lecturas.",
+    });
+    return operacion(tx, inv);
   });
 }
 
-export async function registrarEscaneo(usuario, codigoBarras) {
+export async function registrarEscaneo(usuario, codigoBarras, origen = null) {
   const sesion = await prisma.sesionZona.findFirst({
     where: { usuarioId: usuario.id, estado: "ACTIVA" },
     include: { zona: true },
@@ -66,6 +80,28 @@ export async function registrarEscaneo(usuario, codigoBarras) {
   if (!inventario)
     throw errorConEstado("El local de esta zona no tiene un inventario activo.", 409);
 
+  // Lecturas de la cola offline: validan su inventario/zona original y nunca
+  // se reasignan automáticamente a otro inventario activado después.
+  if (origen?.inventarioId != null) {
+    const origInvId = Number(origen.inventarioId);
+    if (!Number.isInteger(origInvId) || origInvId <= 0) {
+      throw errorConEstado("Identificador de inventario pendiente invalido.", 400);
+    }
+    if (origInvId !== Number(inventario.id)) {
+      throw errorConEstado("El inventario original de la lectura pendiente ya no está activo o no corresponde a esta tienda. La lectura no fue registrada en otro inventario.", 409);
+    }
+    if (origen.localId != null && Number(origen.localId) !== Number(inventario.localId)) {
+      throw errorConEstado("La lectura pendiente no pertenece a la tienda seleccionada.", 403);
+    }
+    if (origen.zonaId != null && Number(origen.zonaId) !== Number(sesion.zonaId)) {
+      throw errorConEstado("La zona de la lectura pendiente no coincide con la zona activa.", 409);
+    }
+    if (origen.sesionId != null && Number(origen.sesionId) !== Number(sesion.id)) {
+      throw errorConEstado("La sesión de la lectura pendiente no coincide con la sesión activa.", 409);
+    }
+  }
+
+  const leidoEn = fechaDeCaptura(origen);
   let codigoCorregido = false;
   let codigoUsado = codigoBarras;
 
@@ -113,6 +149,7 @@ export async function registrarEscaneo(usuario, codigoBarras) {
             codigoLeido: codigoBarras,
             descripcion: null,
             posicion,
+            ...(leidoEn ? { leidoEn } : {}),
           },
         }),
       );
@@ -169,6 +206,7 @@ export async function registrarEscaneo(usuario, codigoBarras) {
           codigoLeido: codigoBarras,
           descripcion: productoNovedad?.descripcion || null,
           posicion,
+          ...(leidoEn ? { leidoEn } : {}),
         },
       }),
     );
@@ -221,6 +259,7 @@ export async function registrarEscaneo(usuario, codigoBarras) {
         zonaId: sesion.zonaId,
         codigoLeido: codigoBarras,
         cantidad: 1,
+        ...(leidoEn ? { leidoEn } : {}),
       },
       include: {
         inventarioProducto: { include: { producto: true } },
@@ -757,13 +796,7 @@ export async function guardarIdentificacion(usuario, inventarioId, codigoBarras,
   if (usuario?.rol !== "ADMINISTRADORA") throw errorConEstado("Sin permisos.", 403);
 
   // verificar inventario activo y alcance
-  const inv = await prisma.inventario.findUnique({ where: { id: invId }, select: { id: true, estado: true, localId: true } });
-  if (!inv) throw errorConEstado("Inventario no encontrado.", 404);
-  if (inv.estado !== "ACTIVO") throw errorConEstado("No se puede identificar en un inventario finalizado.", 409);
-
-  // verificar que el código tenga lecturas (no identificar códigos sin escaneos)
-  const lecturas = await prisma.escaneoNovedad.count({ where: { inventarioId: invId, codigoLeido: code } });
-  if (lecturas === 0) throw errorConEstado("El código no tiene lecturas registradas.", 400);
+  let localIdIdent = null;
 
   const attrs = {
     referencia: data?.referencia ?? null,
@@ -776,29 +809,39 @@ export async function guardarIdentificacion(usuario, inventarioId, codigoBarras,
     subGrupo: data?.subGrupo ?? null,
   };
 
-  const saved = await prisma.identificacionCodigo.upsert({
-    where: { inventarioId_codigoBarras: { inventarioId: invId, codigoBarras: code } },
-    create: {
-      inventarioId: invId,
-      codigoBarras: code,
-      ...attrs,
-      codigoFuente: codigoFuente || null,
-      modalidad: modalidad || "manual",
-      identificadoPor: usuario.id,
-    },
-    update: {
-      ...attrs,
-      codigoFuente: codigoFuente || null,
-      modalidad: modalidad || "manual",
-      identificadoPor: usuario.id,
-    },
-    include: { usuario: { select: { id: true, nombre: true, color: true } } },
+  // Bloqueo de fila + validación + escritura en la misma transacción.
+  const saved = await prisma.$transaction(async (tx) => {
+    const inv = await bloquearInventario(tx, invId, {
+      estadoRequerido: "ACTIVO",
+      mensajeBloqueo: "No se puede identificar en un inventario finalizado.",
+    });
+    localIdIdent = inv.localId;
+    const lecturas = await tx.escaneoNovedad.count({ where: { inventarioId: invId, codigoLeido: code } });
+    if (lecturas === 0) throw errorConEstado("El código no tiene lecturas registradas.", 400);
+    return tx.identificacionCodigo.upsert({
+      where: { inventarioId_codigoBarras: { inventarioId: invId, codigoBarras: code } },
+      create: {
+        inventarioId: invId,
+        codigoBarras: code,
+        ...attrs,
+        codigoFuente: codigoFuente || null,
+        modalidad: modalidad || "manual",
+        identificadoPor: usuario.id,
+      },
+      update: {
+        ...attrs,
+        codigoFuente: codigoFuente || null,
+        modalidad: modalidad || "manual",
+        identificadoPor: usuario.id,
+      },
+      include: { usuario: { select: { id: true, nombre: true, color: true } } },
+    });
   });
 
-  emitirLocal(inv.localId, {
+  emitirLocal(localIdIdent, {
     type: "identificacion_codigo",
     tipo: "identificacion_codigo",
-    localId: inv.localId,
+    localId: localIdIdent,
     inventarioId: invId,
     codigoBarras: code,
   });
@@ -810,10 +853,13 @@ export async function eliminarIdentificacion(usuario, inventarioId, codigoBarras
   const invId = Number(inventarioId);
   const code = String(codigoBarras || "").trim();
   if (usuario?.rol !== "ADMINISTRADORA") throw errorConEstado("Sin permisos.", 403);
-  const inv = await prisma.inventario.findUnique({ where: { id: invId }, select: { id: true, estado: true } });
-  if (!inv) throw errorConEstado("Inventario no encontrado.", 404);
-  if (inv.estado !== "ACTIVO") throw errorConEstado("No se puede modificar un inventario finalizado.", 409);
-  await prisma.identificacionCodigo.delete({ where: { inventarioId_codigoBarras: { inventarioId: invId, codigoBarras: code } } }).catch(() => {});
+  await prisma.$transaction(async (tx) => {
+    await bloquearInventario(tx, invId, {
+      estadoRequerido: "ACTIVO",
+      mensajeBloqueo: "No se puede modificar un inventario finalizado.",
+    });
+    await tx.identificacionCodigo.delete({ where: { inventarioId_codigoBarras: { inventarioId: invId, codigoBarras: code } } }).catch(() => {});
+  });
   return { ok: true };
 }
 export async function listarNovedades(inventarioId, zonaId = null, usuarioId = null) {
@@ -899,57 +945,76 @@ export async function eliminarEscaneo(usuario, id, tipo) {
     throw errorConEstado("tipo de lectura es obligatorio (escaneo o novedad).", 400);
   }
 
-  const esc = tipoLectura === "escaneo"
-    ? await prisma.escaneo.findUnique({
-        where: { id: idNum },
-        include: { zona: { select: { id: true, numero: true, nombre: true, localId: true } } },
-      })
-    : null;
-  const novedad = tipoLectura === "novedad"
-    ? await prisma.escaneoNovedad.findUnique({
-        where: { id: idNum },
-        include: { zona: { select: { id: true, numero: true, nombre: true, localId: true } } },
-      })
-    : null;
-  const target = esc || novedad;
-  if (!target) throw errorConEstado("Lectura no encontrada.", 404);
-  const esAdmin = usuario?.rol === "ADMINISTRADORA";
-  if (!esAdmin && Number(target.usuarioId) !== Number(usuario.id)) {
-    throw errorConEstado("No puedes eliminar una lectura de otro empleado.", 403);
-  }
-  const inventarioActivo = await prisma.inventario.findFirst({
-    where: { estado: "ACTIVO", localId: target.zona.localId },
-    orderBy: { fechaInventario: "desc" },
-    select: { id: true },
+  let localId = null;
+  let eliminado = null;
+  let evento = null;
+
+  await prisma.$transaction(async (tx) => {
+    const esc = tipoLectura === "escaneo"
+      ? await tx.escaneo.findUnique({
+          where: { id: idNum },
+          include: { zona: { select: { id: true, numero: true, nombre: true, localId: true } } },
+        })
+      : null;
+    const novedad = tipoLectura === "novedad"
+      ? await tx.escaneoNovedad.findUnique({
+          where: { id: idNum },
+          include: { zona: { select: { id: true, numero: true, nombre: true, localId: true } } },
+        })
+      : null;
+    const target = esc || novedad;
+    if (!target) throw errorConEstado("Lectura no encontrada.", 404);
+    const esAdmin = usuario?.rol === "ADMINISTRADORA";
+    if (!esAdmin && Number(target.usuarioId) !== Number(usuario.id)) {
+      throw errorConEstado("No puedes eliminar una lectura de otro empleado.", 403);
+    }
+    localId = target.zona.localId;
+    const inventarioObjetivo = esc ? esc.inventarioId : novedad.inventarioId;
+    // Bloqueo de fila + validación de ACTIVO dentro de la propia transacción.
+    const inv = await bloquearInventario(tx, inventarioObjetivo, {
+      localId,
+      estadoRequerido: "ACTIVO",
+      mensajeBloqueo: "No puedes eliminar una lectura de un inventario finalizado.",
+    });
+    const activoActual = await tx.inventario.findFirst({
+      where: { estado: "ACTIVO", localId },
+      orderBy: { fechaInventario: "desc" },
+      select: { id: true },
+    });
+    if (!activoActual || activoActual.id !== inv.id) {
+      throw errorConEstado("No puedes eliminar una lectura de un inventario finalizado.", 409);
+    }
+    eliminado = esc
+      ? await tx.escaneo.delete({ where: { id: esc.id } })
+      : await tx.escaneoNovedad.delete({ where: { id: novedad.id } });
+    evento = {
+      localId,
+      inventarioId: inv.id,
+      zonaId: target.zonaId,
+      zona: target.zona.nombre || `Zona ${target.zona.numero}`,
+      zonaNumero: target.zona.numero,
+      usuarioId: target.usuarioId,
+      codigoBarras: target.codigoLeido,
+      leidoEn: target.leidoEn,
+      esEscaneo: !!esc,
+    };
   });
-  const inventarioObjetivo = esc ? esc.inventarioId : novedad.inventarioId;
-  if (!inventarioActivo || inventarioActivo.id !== inventarioObjetivo) {
-    throw errorConEstado("No puedes eliminar una lectura de un inventario finalizado.", 409);
-  }
 
-  const eliminado = esc
-    ? await prisma.escaneo.delete({ where: { id: esc.id } })
-    : await prisma.escaneoNovedad.delete({ where: { id: novedad.id } });
+  const resumen = await resumenMio(usuario, localId);
 
-  const resumen = await resumenMio(usuario, target.zona.localId);
-
-  emitirLocal(target.zona.localId, {
+  emitirLocal(localId, {
     type: "escaneo_eliminado",
     tipo: "escaneo_eliminado",
-    localId: target.zona.localId,
+    localId,
     accion: "eliminar",
-    inventarioId: inventarioObjetivo,
-    zonaId: target.zonaId,
-    zona: target.zona.nombre || `Zona ${target.zona.numero}`,
-    zonaNumero: target.zona.numero,
-    usuarioId: target.usuarioId,
+    ...evento,
     usuario: usuario.nombre || "",
-    codigoBarras: target.codigoLeido,
-    leidoEn: target.leidoEn,
-    fecha: target.leidoEn,
+    fecha: evento.leidoEn,
   });
 
-  const dato = esc ? { id: String(eliminado.id), codigoBarras: eliminado.codigoLeido, cantidad: eliminado.cantidad } : { id: String(eliminado.id), codigoBarras: eliminado.codigoLeido };
+  const dato = evento.esEscaneo
+    ? { id: String(eliminado.id), codigoBarras: eliminado.codigoLeido, cantidad: eliminado.cantidad }
+    : { id: String(eliminado.id), codigoBarras: eliminado.codigoLeido };
 
   return { ok: true, mensaje: "Lectura eliminada definitivamente.", escaneo: dato, resumen };
 }
@@ -1032,9 +1097,10 @@ export async function guardarSobranteConfirmado(usuario, inventarioId, codigoBar
   let saved;
   let localId;
   await prisma.$transaction(async (tx) => {
-    const inv = await tx.inventario.findUnique({ where: { id: invId }, select: { id: true, estado: true, localId: true } });
-    if (!inv) throw errorConEstado("Inventario no encontrado.", 404);
-    if (inv.estado !== "ACTIVO") throw errorConEstado("No se puede confirmar en un inventario finalizado.", 409);
+    const inv = await bloquearInventario(tx, invId, {
+      estadoRequerido: "ACTIVO",
+      mensajeBloqueo: "No se puede confirmar en un inventario finalizado.",
+    });
     localId = inv.localId;
 
     const ip = await tx.inventarioProducto.findFirst({
@@ -1100,9 +1166,14 @@ export async function eliminarSobranteConfirmado(usuario, id) {
   if (usuario?.rol !== "ADMINISTRADORA") throw errorConEstado("Sin permisos.", 403);
   const row = await prisma.clasificacionCodigo.findUnique({ where: { id: idNum } });
   if (!row) throw errorConEstado("Confirmacion no encontrada.", 404);
-  const inv = await prisma.inventario.findUnique({ where: { id: row.inventarioId }, select: { estado: true, localId: true } });
-  if (!inv || inv.estado !== "ACTIVO") throw errorConEstado("No se puede modificar un inventario finalizado.", 409);
-  await prisma.clasificacionCodigo.delete({ where: { id: idNum } });
+  const inv = await prisma.$transaction(async (tx) => {
+    const bloqueado = await bloquearInventario(tx, row.inventarioId, {
+      estadoRequerido: "ACTIVO",
+      mensajeBloqueo: "No se puede modificar un inventario finalizado.",
+    });
+    await tx.clasificacionCodigo.delete({ where: { id: idNum } });
+    return bloqueado;
+  });
   emitirLocal(inv.localId, {
     type: "sobrante_confirmado",
     tipo: "sobrante_confirmado",

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aplicarFiltrosCierre, paginarCierre } from '../src/lib/cierreFiltros.js';
+import { aplicarFiltrosCierre, filtrosParaVista, paginarCierre } from '../src/lib/cierreFiltros.js';
 
 const porCodigo = [
   { codigoBarras: '000123', referencia: 'REF-A', descripcion: 'Sobrante', faltante: 0, sobrante: 5, sobrantesConfirmados: 2, sobrantesPendientes: 3, estadoCuantitativo: 'SOBRANTE', estadoIdentificacion: 'N/A IDENTIFICADO' },
@@ -35,6 +35,29 @@ test('búsqueda por código, referencia o descripción y ordenamiento', () => {
   assert.equal(porFalt[0].codigoBarras, '000124');
   const porSobr = aplicarFiltrosCierre({ ...args, orden: 'sobrantes' });
   assert.equal(porSobr[0].codigoBarras, '000123');
+});
+
+test('búsqueda por código desde la vista por referencia (incluye códigos exactos)', () => {
+  const args = { vista: 'REFERENCIA', porReferencia, porCodigo, codigosPorRef, filtro: 'TODOS' };
+  assert.equal(aplicarFiltrosCierre({ ...args, texto: '000124' })[0]?.referencia, 'REF-A');
+  assert.equal(aplicarFiltrosCierre({ ...args, texto: '000126' }).length, 0, 'un código exacto sin diferencias no crea una fila de referencia afectada');
+  const conExacto = [
+    { ...porCodigo[3], subGrupo: 'JEANS CABALLERO', referencia: 'REF-C' },
+  ];
+  const mapa = new Map([...codigosPorRef, ['REF-C', conExacto]]);
+  const refs = [...porReferencia, { referencia: 'REF-C', descripcion: 'Exacto', faltantes: 0, sobrantes: 0, estado: 'OK' }];
+  const res = aplicarFiltrosCierre({ ...args, porReferencia: refs, codigosPorRef: mapa, texto: '000126' });
+  assert.equal(res.length, 1, 'al incluir códigos exactos en la referencia, el código se encuentra desde la vista por referencia');
+  assert.equal(res[0].referencia, 'REF-C');
+  assert.equal(aplicarFiltrosCierre({ ...args, porReferencia: refs, codigosPorRef: mapa, texto: 'jeans caballero' })[0].referencia, 'REF-C');
+});
+
+test('MIXTAS solo aplica a la vista por referencia', () => {
+  assert.ok(!filtrosParaVista('CODIGO').some((f) => f.k === 'MIXTAS'));
+  assert.ok(filtrosParaVista('REFERENCIA').some((f) => f.k === 'MIXTAS'));
+  const codigoConMixtas = aplicarFiltrosCierre({ vista: 'CODIGO', porCodigo, porReferencia, codigosPorRef, filtro: 'MIXTAS' });
+  assert.equal(codigoConMixtas.length, 3, 'en vista código MIXTAS no se ofrece y equivale a TODOS con diferencias');
+  assert.ok(!codigoConMixtas.some((c) => c.codigoBarras === '000126'));
 });
 
 test('paginación y estado sin diferencias', () => {
